@@ -145,6 +145,86 @@ function inboxFile(name) {
   return path.join(EXCHANGE.dir, n);
 }
 
+// ---------- 自動分派：由 to 帳號（個人）判斷，只有公開資訊類工作才交給 from 帳號（公司） ----------
+// 兩道關：1 本機黑名單（命中就留個人，AI 判斷錯也送不出去） 2 小模型判斷＋改寫成不帶背景的題目，改寫後再過一次黑名單。
+// 拿不準、判斷失敗、題目太長，一律留在個人。
+const ROUTER = (() => {
+  const r = rawConfig.router || {};
+  if (!EXCHANGE || r.enabled === false) return null;
+  const file = r.blocklistFile ? path.resolve(APP_DIR, expandEnv(r.blocklistFile)) : path.join(DATA_DIR, 'router-blocklist.txt');
+  if (!fs.existsSync(file)) {
+    try { fs.writeFileSync(file, '# 自動分派黑名單：一行一個詞，訊息裡出現任何一個就一律留在個人帳號，不會送去公司。\n# 不分大小寫。# 開頭是說明。\n'); } catch {}
+  }
+  return { file, model: String(r.model || 'haiku').replace(/[^\w.\-\[\]]/g, ''), maxTask: Number(r.maxTaskChars) || 600 };
+})();
+function routerWords() {
+  try {
+    return fs.readFileSync(ROUTER.file, 'utf8').replace(/^﻿/, '').split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+  } catch { return null; } // 讀不到黑名單＝不分派
+}
+function blockHit(text) {
+  const words = routerWords();
+  if (!words) return '（黑名單讀不到）';
+  const t = String(text).toLowerCase();
+  // 帳號的工作資料夾路徑、任何磁碟路徑也一律視為私人內容
+  const paths = ACCOUNTS.filter((a) => a.id !== EXCHANGE.from).map((a) => a.workDir.toLowerCase());
+  if (paths.some((x) => x && t.includes(x))) return '工作資料夾路徑';
+  if (/[a-z]:\\|\\\\[\w.-]+\\/i.test(text)) return '檔案路徑';
+  return words.find((w) => t.includes(w.toLowerCase())) || null;
+}
+const ROUTER_PROMPT = `你是分派員，只輸出一行 JSON，不要其他文字。
+判斷使用者這則訊息能不能交給「外部助理」做。外部助理屬於別人，凡是交出去的內容都視為公開。
+只有同時符合以下全部條件才回 work：
+1. 工作本身是公開資訊類：上網查資料、查法規或標準、翻譯、一般常識解釋、與使用者自己系統無關的通用程式問題。
+2. 不需要任何使用者的私人背景、檔案、資料、做法、規則、專案細節就能完成。
+3. 改寫成題目後，題目裡完全不會透露使用者在做什麼系統、用什麼方法、有什麼資料。
+其他一律回 personal。拿不準也回 personal。
+格式：{"route":"work 或 personal","task":"route 是 work 時，改寫成給外部助理的獨立題目，只留公開問題本身","reason":"十個字以內"}`;
+function classify(text) {
+  return new Promise((resolve) => {
+    const acc = getAccount(EXCHANGE.to);
+    const args = ['-p', '--output-format', 'json', '--model', ROUTER.model, '--tools', '', '--strict-mcp-config',
+      '--no-session-persistence', '--setting-sources', '', '--system-prompt', ROUTER_PROMPT];
+    let out = '';
+    let child;
+    try {
+      child = spawn(CONFIG.claudeCommand, args, { cwd: TMP_DIR, env: claudeEnv(acc), shell: IS_WIN && !/\.exe$/i.test(CONFIG.claudeCommand), windowsHide: true });
+    } catch { return resolve(null); }
+    const timer = setTimeout(() => killTree(child), 60000);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('error', () => { clearTimeout(timer); resolve(null); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        const r = JSON.parse(out).result || '';
+        const j = JSON.parse(r.slice(r.indexOf('{'), r.lastIndexOf('}') + 1));
+        resolve({ route: j.route === 'work' ? 'work' : 'personal', task: String(j.task || '').trim(), reason: String(j.reason || '').slice(0, 40) });
+      } catch { resolve(null); }
+    });
+    child.stdin.end('訊息：\n' + text);
+  });
+}
+async function decideRoute(text) {
+  const hit = blockHit(text);
+  if (hit) return { route: 'personal', why: '含有黑名單字詞「' + hit + '」' };
+  const c = await classify(text);
+  if (!c) return { route: 'personal', why: '判斷失敗，保險起見留在個人' };
+  if (c.route !== 'work') return { route: 'personal', why: c.reason || '需要個人背景' };
+  if (!c.task || c.task.length > ROUTER.maxTask) return { route: 'personal', why: '題目改寫不完整' };
+  const hit2 = blockHit(c.task);
+  if (hit2) return { route: 'personal', why: '改寫後仍含「' + hit2 + '」' };
+  return { route: 'work', task: c.task, why: c.reason };
+}
+function saveInbox(title, text) {
+  fs.mkdirSync(EXCHANGE.dir, { recursive: true });
+  const d = new Date(); const pad = (x) => String(x).padStart(2, '0');
+  const t = String(title || '整理').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30);
+  const name = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '_' + t + '.md';
+  fs.writeFileSync(path.join(EXCHANGE.dir, name), String(text).trim() + '\n');
+  return name;
+}
+
 // ---------- 「調整這個介面」：AI 只改開發複本 ui-dev，人按「套用」才換到正式版 ----------
 const UI_PROJECT = '__ui__';
 const UI_DEV_DIR = path.join(APP_DIR, 'ui-dev');
@@ -453,7 +533,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p === '/api/info' && req.method === 'GET') {
-      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir, restricted: a.restricted, mcp: a.mcpConfig ? mcpServerNames(a.mcpConfig) : [] })) });
+      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir, restricted: a.restricted, mcp: a.mcpConfig ? mcpServerNames(a.mcpConfig) : [] })), router: ROUTER ? { to: EXCHANGE.to } : null });
     }
     if (p === '/api/conversations' && req.method === 'GET') {
       const acc = url.searchParams.get('account');
@@ -532,10 +612,7 @@ const server = http.createServer(async (req, res) => {
         if (role !== 'from') return json(res, 403, { error: '只有「' + getAccount(EXCHANGE.from).name + '」帳號可以存入收件匣' });
         const body = await readBody(req);
         const text = String(body.text || '').trim(); if (!text) return json(res, 400, { error: '內容是空的' });
-        const d = new Date(); const pad = (x) => String(x).padStart(2, '0');
-        const title = String(body.title || '整理').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30);
-        const name = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '_' + title + '.md';
-        fs.writeFileSync(path.join(EXCHANGE.dir, name), text + '\n');
+        const name = saveInbox(body.title, text);
         return json(res, 200, { name });
       }
       return json(res, 404, { error: 'not found' });
@@ -624,12 +701,32 @@ const server = http.createServer(async (req, res) => {
         const send = (event, data) => { if (!res.writableEnded) res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
         const tools = [];
         const sendWrap = (event, data) => { if (event === 'tool') tools.push(data); send(event, data); };
-        runClaude(conv, text, body.mode, sendWrap, (err, answer) => {
-          delete usageCache[conv.account]; // 回覆完重新查用量
-          conv.messages.push({ role: 'assistant', text: answer, tools, at: Date.now() });
+        const finishMsg = (answer, extra) => {
+          conv.messages.push(Object.assign({ role: 'assistant', text: answer, tools, at: Date.now() }, extra || {}));
           conv.updated = Date.now(); save();
           send('done', { title: conv.title });
           res.end();
+        };
+        const runHere = () => runClaude(conv, text, body.mode, sendWrap, (err, answer) => {
+          delete usageCache[conv.account]; // 回覆完重新查用量
+          finishMsg(answer);
+        });
+        // 自動分派只在 to 帳號（個人）發出、且不是「調整介面」專案時才做
+        if (!(body.autoRoute && ROUTER && conv.account === EXCHANGE.to && conv.projectId !== UI_PROJECT)) { runHere(); return; }
+        running.set(conv.id, null); // 判斷期間先佔住，避免重複送出
+        send('notice', { message: '自動分派判斷中…' });
+        const dec = await decideRoute(text);
+        running.delete(conv.id);
+        if (res.writableEnded) return;
+        if (dec.route !== 'work') { send('notice', { message: '這題由個人 AI 處理（' + dec.why + '）' }); runHere(); return; }
+        console.log('自動分派給公司 AI（' + dec.why + '）');
+        send('notice', { message: '這題交給公司 AI 處理，送出的題目：' + dec.task });
+        const job = { id: conv.id, account: EXCHANGE.from, projectId: null, sessionId: null, messages: [] };
+        runClaude(job, dec.task, 'default', sendWrap, (err, answer) => {
+          delete usageCache[EXCHANGE.from];
+          let file = null;
+          if (answer) { try { file = saveInbox('自動分派_' + dec.task.slice(0, 20), '# 題目\n' + dec.task + '\n\n# 公司 AI 的回覆\n' + answer); } catch {} }
+          finishMsg(answer, { routedTo: EXCHANGE.from, routedTask: dec.task, inboxFile: file });
         });
         return;
       }

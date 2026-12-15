@@ -129,6 +129,7 @@
       <option value="bypassPermissions">完全權限（不詢問，全部直接做）</option>
       <option value="plan">只做規劃</option>
     </select>
+    <label id="routeWrap" hidden title="由個人 AI 先判斷：只有查資料、法規、翻譯這類公開題目，才改寫後交給公司 AI 做；黑名單字詞一律留在個人"><input type="checkbox" id="autoRoute"> 自動分派</label>
   </header>
   <div id="scroll"><div id="msgs"></div></div>
   <div class="uibar" id="uibar"><span id="uitext"></span><button class="go" id="uiApply">套用並重新整理</button><button id="uiDiscard">放棄變更</button><button id="uiRevert">還原上一版</button></div>
@@ -152,6 +153,7 @@
   const listEl = $('list'), msgsEl = $('msgs'), input = $('input'), sendBtn = $('send'), titleEl = $('title'), modeEl = $('mode'), scrollEl = $('scroll');
   let current = null;      // 目前的對話
   let projects = [];       // 目前帳號的專案
+  let routerInfo = null;   // 有設定自動分派時才有
   let inboxRole = null;    // 'from'＝可存入收件匣（公司）；'to'＝可讀收件匣（個人）
   let selProject = null;   // 選中的專案 id（新對話會放進去）
   const expanded = new Set(JSON.parse(localStorage.getItem('expanded') || '[]'));
@@ -292,6 +294,7 @@
         const el = aiEl();
         (msg.tools || []).forEach((t) => addTool(el, t));
         el.querySelector('.body').innerHTML = msg.text ? md(msg.text) : '<div class="note">（沒有回覆內容）</div>';
+        if (msg.routedTask) { const n = document.createElement('div'); n.className = 'note'; n.textContent = '由公司 AI 處理，送出的題目：' + msg.routedTask; el.querySelector('.extra').appendChild(n); }
         addActions(el, msg.text);
         msgsEl.appendChild(el);
       }
@@ -434,6 +437,7 @@
     $('accLabel').textContent = a ? '目前帳號：' + a.name + (a.restricted ? '（受限' + (a.mcp && a.mcp.length ? '，可用 ' + a.mcp.join('、') : '') + '）' : (a.mcp && a.mcp.length ? '（MCP：' + a.mcp.join('、') + '）' : '')) : '';
     // 受限帳號：不能選完全權限
     const bp = modeEl.querySelector('option[value="bypassPermissions"]');
+    const rw = $('routeWrap'); if (rw) rw.hidden = !(routerInfo && a && a.id === routerInfo.to);
     if (bp) { bp.hidden = bp.disabled = !!(a && a.restricted); if (a && a.restricted && modeEl.value === 'bypassPermissions') modeEl.value = 'acceptEdits'; }
     renderFoot();
   }
@@ -543,7 +547,7 @@
     abortCtl = new AbortController();
     try {
       const res = await api('/api/conversations/' + current.id + '/send', {
-        method: 'POST', body: JSON.stringify({ text, mode: current.projectId === '__ui__' && modeEl.value === 'default' ? 'acceptEdits' : modeEl.value }), signal: abortCtl.signal,
+        method: 'POST', body: JSON.stringify({ text, mode: current.projectId === '__ui__' && modeEl.value === 'default' ? 'acceptEdits' : modeEl.value, autoRoute: !!(routerInfo && !$('routeWrap').hidden && $('autoRoute').checked) }), signal: abortCtl.signal,
       });
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
       while (true) {
@@ -596,7 +600,9 @@
   (async () => {
     try {
       const info = await (await api('/api/info')).json();
-      accounts = info.accounts;
+      accounts = info.accounts; routerInfo = info.router || null;
+      $('autoRoute').checked = localStorage.getItem('autoRoute') !== '0';
+      $('autoRoute').onchange = () => localStorage.setItem('autoRoute', $('autoRoute').checked ? '1' : '0');
       if (!curAccount()) accountId = accounts[0].id;
       renderSwitch(); renderEmpty(); await loadList(); loadUsage(); input.focus();
     } catch (e) {
