@@ -16,6 +16,7 @@
 ## 帳號設定（config.json，更新不會覆蓋）
 - `restricted: true`：該帳號用 Claude Code 的 --restricted（不能跑指令、不能上網抓頁、檔案只限工作資料夾、不能完全權限）。
 - `mcpConfig: "<檔案>"`：該帳號只載入這個檔案裡的 MCP 連接（--strict-mcp-config），聊天模式會自動允許這些 MCP 工具。
+- `exchange: {from, to, folder}`（可省略，預設 work→personal、「收件匣」）：收件匣在 from 帳號工作資料夾裡；只有 from 能存入、to 只能讀／刪，資料只能單向流動，不可加反向寫入的功能。
 - 這個儲存庫是公開的：任何特定系統的網址、連接碼、路徑只能放在使用者自己的 config.json / mcp.json，不可寫進程式。
 
 ## 發版流程

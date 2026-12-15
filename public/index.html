@@ -60,6 +60,8 @@
   .uibar span { flex: 1; }
   .uibar button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; }
   .uibar button.go { background: var(--accent); color: #fff; border: 0; }
+  .item.inbox span::before { content: '📄 '; }
+  .item.inbox small { color: var(--muted); font-size: 11px; }
   .item.proj.ui span::before { content: '🛠 '; }
   .foot { border-top: 1px solid var(--line); padding: 10px 14px; font-size: 12px; color: var(--muted); word-break: break-all; }
 
@@ -150,6 +152,7 @@
   const listEl = $('list'), msgsEl = $('msgs'), input = $('input'), sendBtn = $('send'), titleEl = $('title'), modeEl = $('mode'), scrollEl = $('scroll');
   let current = null;      // 目前的對話
   let projects = [];       // 目前帳號的專案
+  let inboxRole = null;    // 'from'＝可存入收件匣（公司）；'to'＝可讀收件匣（個人）
   let selProject = null;   // 選中的專案 id（新對話會放進去）
   const expanded = new Set(JSON.parse(localStorage.getItem('expanded') || '[]'));
   const saveExpanded = () => localStorage.setItem('expanded', JSON.stringify([...expanded]));
@@ -244,6 +247,39 @@
     if (!text) return;
     const b = document.createElement('button'); b.className = 'copyall'; b.textContent = '複製'; b.dataset.text = text;
     el.querySelector('.actions').appendChild(b);
+    if (inboxRole === 'from') {
+      const s = document.createElement('button'); s.textContent = '存到收件匣'; s.title = '存成檔案，給另一個帳號的 AI 讀';
+      s.onclick = async () => {
+        const t = prompt('檔名（簡短描述）', (current && current.title) || '整理'); if (t === null) return;
+        try { await api('/api/inbox/save?account=' + encodeURIComponent(accountId), { method: 'POST', body: JSON.stringify({ text, title: t }) }); s.textContent = '已存'; s.disabled = true; loadList(); }
+        catch (e) { alert(e.message); }
+      };
+      el.querySelector('.actions').appendChild(s);
+    }
+  }
+  async function renderInbox() {
+    let d;
+    try { d = await (await api('/api/inbox?account=' + encodeURIComponent(accountId))).json(); } catch { inboxRole = null; return; }
+    inboxRole = d.role;
+    section(d.role === 'to' ? '📥 收件匣（' + d.fromName + ' AI 的產出）' : '📤 收件匣（已交出的檔案）');
+    if (!d.items.length) { const n = document.createElement('div'); n.className = 'sec'; n.textContent = d.role === 'to' ? '目前沒有檔案' : '在回覆下方按「存到收件匣」'; listEl.appendChild(n); }
+    for (const it of d.items.slice(0, 30)) {
+      const row = document.createElement('div'); row.className = 'item inbox';
+      const sp = document.createElement('span'); sp.textContent = it.name.replace(/\.md$/, ''); sp.title = it.name; row.appendChild(sp);
+      if (d.role === 'to') {
+        row.appendChild(rowBtn('帶入', '把內容帶進輸入框', async () => {
+          const f = await (await api('/api/inbox/file?account=' + encodeURIComponent(accountId) + '&name=' + encodeURIComponent(it.name))).json();
+          input.value = (input.value ? input.value + '\n\n' : '') + '以下是公司 AI 整理的資料（' + f.name + '），請參考：\n\n' + f.text;
+          autosize(); input.focus();
+        }));
+        row.onclick = row.lastChild.onclick;
+      }
+      row.appendChild(rowBtn('刪除', '刪除這個檔案', async () => {
+        if (!confirm('刪除「' + it.name + '」？')) return;
+        await api('/api/inbox/file?account=' + encodeURIComponent(accountId) + '&name=' + encodeURIComponent(it.name), { method: 'DELETE' }); loadList();
+      }));
+      listEl.appendChild(row);
+    }
   }
 
   function renderConv(conv) {
@@ -361,6 +397,7 @@
       projRow(p);
       if (expanded.has(p.id)) cv.filter((c) => c.projectId === p.id).forEach((c) => convRow(c, true));
     }
+    await renderInbox();
     section('對話');
     const secC = listEl.lastChild; secC.style.cursor = 'pointer'; secC.title = '點這裡：新對話不放進任何專案';
     secC.onclick = () => { if (busy) return; selProject = null; current = null; titleEl.textContent = '新對話'; renderEmpty(); loadList(); };

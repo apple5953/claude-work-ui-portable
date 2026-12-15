@@ -130,6 +130,21 @@ function projectDir(acc, name, workDir) {
   return path.join(acc.workDir, safeName(name));
 }
 // 對話實際工作的資料夾：有專案用專案資料夾，否則用帳號工作資料夾
+// ---------- 收件匣：只能從 from 帳號流向 to 帳號（例：公司 AI 的產出 → 個人 AI 讀） ----------
+const EXCHANGE = (() => {
+  const x = rawConfig.exchange || {};
+  const from = ACCOUNTS.find((a) => a.id === (x.from || 'work'));
+  const to = ACCOUNTS.find((a) => a.id === (x.to || 'personal'));
+  if (!from || !to || from === to || x.enabled === false) return null;
+  return { from: from.id, to: to.id, dir: path.join(from.workDir, String(x.folder || '收件匣').replace(/[\\/:*?"<>|]/g, '_')) };
+})();
+const INBOX_EXT = /\.(md|txt|csv|json|html)$/i;
+function inboxFile(name) {
+  const n = path.basename(String(name || ''));
+  if (!n || n !== String(name) || !INBOX_EXT.test(n)) return null;
+  return path.join(EXCHANGE.dir, n);
+}
+
 // ---------- 「調整這個介面」：AI 只改開發複本 ui-dev，人按「套用」才換到正式版 ----------
 const UI_PROJECT = '__ui__';
 const UI_DEV_DIR = path.join(APP_DIR, 'ui-dev');
@@ -493,6 +508,37 @@ const server = http.createServer(async (req, res) => {
       json(res, 200, { ok: true, restart });
       if (restart) setTimeout(restartSelf, 200);
       return;
+    }
+    if (p.startsWith('/api/inbox')) {
+      if (!EXCHANGE) return json(res, 404, { error: '沒有設定收件匣' });
+      const acc = url.searchParams.get('account');
+      const role = acc === EXCHANGE.to ? 'to' : acc === EXCHANGE.from ? 'from' : null;
+      if (!role) return json(res, 403, { error: '這個帳號沒有收件匣' });
+      fs.mkdirSync(EXCHANGE.dir, { recursive: true });
+      if (p === '/api/inbox' && req.method === 'GET') {
+        const items = fs.readdirSync(EXCHANGE.dir).filter((n) => INBOX_EXT.test(n)).map((n) => {
+          const st = fs.statSync(path.join(EXCHANGE.dir, n)); return { name: n, size: st.size, mtime: st.mtimeMs };
+        }).sort((a, b) => b.mtime - a.mtime);
+        return json(res, 200, { role, items, fromName: getAccount(EXCHANGE.from).name });
+      }
+      if (p === '/api/inbox/file') {
+        const f = inboxFile(url.searchParams.get('name'));
+        if (!f || !fs.existsSync(f)) return json(res, 404, { error: '找不到檔案' });
+        if (req.method === 'GET') return json(res, 200, { name: path.basename(f), text: fs.readFileSync(f, 'utf8').slice(0, 60000) });
+        if (req.method === 'DELETE') { fs.unlinkSync(f); return json(res, 200, { ok: true }); }
+      }
+      // 只有 from 帳號（公司）可以把回覆存進收件匣；to 帳號（個人）只能讀，不能寫，避免資料反向流出
+      if (p === '/api/inbox/save' && req.method === 'POST') {
+        if (role !== 'from') return json(res, 403, { error: '只有「' + getAccount(EXCHANGE.from).name + '」帳號可以存入收件匣' });
+        const body = await readBody(req);
+        const text = String(body.text || '').trim(); if (!text) return json(res, 400, { error: '內容是空的' });
+        const d = new Date(); const pad = (x) => String(x).padStart(2, '0');
+        const title = String(body.title || '整理').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 30);
+        const name = d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + pad(d.getSeconds()) + '_' + title + '.md';
+        fs.writeFileSync(path.join(EXCHANGE.dir, name), text + '\n');
+        return json(res, 200, { name });
+      }
+      return json(res, 404, { error: 'not found' });
     }
     if (p === '/api/limits' && req.method === 'GET') {
       const acc = getAccount(url.searchParams.get('account'));
