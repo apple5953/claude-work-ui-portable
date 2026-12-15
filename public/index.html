@@ -5,138 +5,206 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 助理</title>
 <style>
+  /* 仿 Claude 的暖色系配色 */
   :root {
-    --bg: #f7f7f5; --panel: #efeeea; --card: #ffffff; --text: #1f1f1d; --muted: #6b6a66;
-    --line: #dddcd6; --accent: #2f6f5e; --accent-weak: #e3eeea; --user: #e9e7e1; --danger: #b3412f;
-    --code: #f2f1ed;
+    --bg: #faf9f5; --panel: #f5f4ed; --card: #ffffff; --text: #141413; --muted: #73726c;
+    --line: #e6e3d9; --accent: #c96442; --accent-hover: #b4532f; --accent-weak: #ece9df; --user: #f0eee6; --danger: #b3412f;
+    --code: #f5f4ef; --hover: rgba(20,20,19,.05); --spark: #d97757;
+    --serif: "Tiempos Text", ui-serif, Georgia, Cambria, "Times New Roman", "Noto Serif TC", "Microsoft JhengHei", "PingFang TC", serif;
+    --sans: "Segoe UI", system-ui, -apple-system, "Microsoft JhengHei", "PingFang TC", sans-serif;
   }
-  /* 第二個帳號（個人）用藍色，一眼就分得出來 */
-  body.acc-1 { --accent: #2f5f9e; --accent-weak: #e3ebf6; }
-  @media (prefers-color-scheme: dark) { body.acc-1 { --accent: #7fa8e0; --accent-weak: #2a3445; } }
-  .switch { display: flex; margin: 4px 12px 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 3px; }
-  .switch button { flex: 1; border: 0; background: none; border-radius: 7px; padding: 6px 0; font-size: 14px; color: var(--muted); }
-  .switch button.on { background: var(--accent); color: #fff; font-weight: 600; }
-  .switch button:disabled { cursor: default; }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #1c1c1b; --panel: #232322; --card: #2a2a28; --text: #ecebe7; --muted: #a09f9a;
-      --line: #3a3a37; --accent: #6fb7a2; --accent-weak: #2c3b36; --user: #33332f; --danger: #e38a78;
-      --code: #222220;
+      --bg: #262624; --panel: #1f1e1d; --card: #30302e; --text: #faf9f5; --muted: #a6a39a;
+      --line: #3e3d39; --accent: #d97757; --accent-hover: #e08a6d; --accent-weak: #3a3936; --user: #141413; --danger: #e38a78;
+      --code: #1f1e1d; --hover: rgba(250,250,245,.06); --spark: #d97757;
     }
   }
+  /* 第二個帳號（個人）用藍色，一眼就分得出來 */
+  body.acc-1 { --accent: #2f5f9e; --accent-hover: #264f86; --spark: #4a7cc0; }
+  @media (prefers-color-scheme: dark) { body.acc-1 { --accent: #7fa8e0; --accent-hover: #93b7e8; --spark: #7fa8e0; } }
+
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
-  body { font: 15px/1.6 "Segoe UI", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; background: var(--bg); color: var(--text); display: flex; }
+  body { font: 15px/1.6 var(--sans); background: var(--bg); color: var(--text); display: flex; -webkit-font-smoothing: antialiased; }
   button { font: inherit; color: inherit; cursor: pointer; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: rgba(127,127,127,.25); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+  .spark { color: var(--spark); display: inline-flex; flex: none; }
+  .spark svg { width: 100%; height: 100%; display: block; }
 
   /* 側邊欄 */
-  aside { width: 270px; flex: none; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
-  .brand { padding: 16px 16px 8px; display: flex; align-items: center; gap: 10px; }
-  .brand .dot { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 14px; }
-  .brand b { font-size: 15px; }
-  .brand small { display: block; color: var(--muted); font-size: 12px; line-height: 1.2; }
-  .new { margin: 8px 12px 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); text-align: left; }
-  .new:hover { border-color: var(--accent); }
+  aside { width: 288px; flex: none; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .brand { padding: 16px 18px 10px; display: flex; align-items: center; gap: 10px; }
+  .brand .spark { width: 22px; height: 22px; }
+  .brand b { font: 600 19px/1.2 var(--serif); letter-spacing: -.01em; }
+  .brand small { display: block; color: var(--muted); font-size: 12px; line-height: 1.3; font-family: var(--sans); }
+  .switch { display: flex; margin: 2px 12px 4px; background: var(--hover); border-radius: 10px; padding: 3px; gap: 3px; }
+  .switch button { flex: 1; border: 0; background: none; border-radius: 7px; padding: 5px 0; font-size: 13px; color: var(--muted); }
+  .switch button.on { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+  .switch button:disabled { cursor: default; }
+  .new { margin: 8px 10px 6px; padding: 7px 8px; border: 0; border-radius: 10px; background: none; text-align: left; display: flex; align-items: center; gap: 10px; font-weight: 500; color: var(--accent); }
+  .new:hover { background: var(--hover); }
+  .new .plus { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 18px; line-height: 1; flex: none; transition: transform .15s; }
+  .new:hover .plus { transform: scale(1.06) rotate(90deg); }
   .list { flex: 1; overflow-y: auto; padding: 0 8px 12px; }
-  .item { display: flex; align-items: center; gap: 4px; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--text); }
-  .item:hover { background: rgba(127,127,127,.12); }
+  .item { display: flex; align-items: center; gap: 2px; padding: 6px 10px; border-radius: 8px; cursor: pointer; color: var(--text); }
+  .item:hover { background: var(--hover); }
   .item.active { background: var(--accent-weak); }
   .item span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
-  .item button { border: 0; background: none; color: var(--muted); padding: 0 4px; visibility: hidden; font-size: 13px; }
+  .item button { border: 0; background: none; color: var(--muted); padding: 0 4px; visibility: hidden; font-size: 12px; border-radius: 4px; }
+  .item button:hover { color: var(--text); }
   .item:hover button { visibility: visible; }
-  .usage { margin: 8px 14px 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
-  .usage .bar { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 2px 0 4px; }
+  .usage { margin: 6px 16px 2px; font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+  .usage .bar { height: 4px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 2px 0 4px; }
   .usage .bar i { display: block; height: 100%; background: var(--accent); }
   .usage .warn { color: var(--danger); }
-  .sec { display: flex; align-items: center; justify-content: space-between; margin: 14px 10px 4px; font-size: 12px; color: var(--muted); }
-  .sec button { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 4px; }
-  .sec button:hover { color: var(--accent); }
+  .sec { display: flex; align-items: center; justify-content: space-between; margin: 16px 10px 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
+  .sec button { border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; padding: 0 4px; border-radius: 4px; }
+  .sec button:hover { color: var(--accent); background: var(--hover); }
   .item.proj span::before { content: '📁 '; }
   .item.proj.sel { background: var(--accent-weak); font-weight: 600; }
   .item.sub { padding-left: 28px; }
   .item .pin { visibility: visible; color: var(--accent); }
-  .ctx { font-size: 12px; color: var(--muted); margin-left: 2px; }
-  .uibar { max-width: 820px; margin: 0 auto 6px; padding: 8px 12px; border: 1px solid var(--accent); background: var(--accent-weak); border-radius: 12px; font-size: 13px; display: none; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .uibar span { flex: 1; }
-  .uibar button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; }
-  .uibar button.go { background: var(--accent); color: #fff; border: 0; }
+  .ctx { font-size: 11px; color: var(--muted); margin-left: 2px; }
   .item.inbox span::before { content: '📄 '; }
   .item.inbox small { color: var(--muted); font-size: 11px; }
+  #routeWrap { font-size: 12px; color: var(--muted); white-space: nowrap; cursor: pointer; }
   .item.proj.ui span::before { content: '🛠 '; }
-  .foot { border-top: 1px solid var(--line); padding: 10px 14px; font-size: 12px; color: var(--muted); word-break: break-all; }
+  .item[draggable="true"] { position: relative; }
+  .item.dragging { opacity: .4; }
+  .item.drop-before::before, .item.drop-after::after { content: ''; position: absolute; left: 6px; right: 6px; height: 2px; background: var(--accent); border-radius: 2px; pointer-events: none; }
+  .item.drop-before::before { top: -1px; }
+  .item.drop-after::after { bottom: -1px; }
+  .item.drop-into, .sec.drop-into { outline: 2px dashed var(--accent); outline-offset: -2px; border-radius: 6px; }
+  .foot { border-top: 1px solid var(--line); padding: 10px 16px; font-size: 11.5px; color: var(--muted); word-break: break-all; }
 
   /* 主畫面 */
   main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--line); }
-  header h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  header label { font-size: 13px; color: var(--muted); }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; min-height: 52px; }
+  header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text); }
   select { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
   #scroll { flex: 1; overflow-y: auto; }
-  #msgs { max-width: 820px; margin: 0 auto; padding: 24px 20px 12px; }
-  .empty { text-align: center; color: var(--muted); margin-top: 18vh; }
-  .empty h2 { color: var(--text); font-weight: 600; font-size: 24px; margin-bottom: 6px; }
-  .msg { margin: 0 0 22px; }
+  #msgs { max-width: 768px; margin: 0 auto; padding: 16px 24px 12px; }
+  .uibar { max-width: 720px; width: calc(100% - 48px); margin: 0 auto 8px; padding: 8px 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 12px; font-size: 13px; display: none; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .uibar span { flex: 1; }
+  .uibar button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; }
+  .uibar button.go { background: var(--accent); color: #fff; border: 0; }
+
+  /* 空白首頁：問候語＋輸入框置中 */
+  .empty { text-align: center; color: var(--muted); }
+  .empty h2 { color: var(--text); font: 400 38px/1.25 var(--serif); letter-spacing: -.015em; margin: 0 0 10px; display: flex; align-items: center; justify-content: center; gap: 14px; }
+  .empty h2 .spark { width: 36px; height: 36px; }
+  .empty div { font-size: 13px; }
+  main.home #scroll { flex: 0 0 auto; margin-top: auto; overflow: visible; }
+  main.home .composer { margin-bottom: auto; padding-bottom: 12vh; }
+  main.home .hint { display: none; }
+
+  .msg { margin: 0 0 26px; }
   .msg.user { display: flex; justify-content: flex-end; }
-  .msg.user .bubble { background: var(--user); padding: 10px 14px; border-radius: 14px; max-width: 80%; white-space: pre-wrap; word-break: break-word; }
-  .msg.ai .body { word-break: break-word; }
-  .msg.ai .body p { margin: 0 0 10px; }
-  .msg.ai .body h1, .msg.ai .body h2, .msg.ai .body h3 { font-size: 16px; margin: 16px 0 8px; }
-  .msg.ai .body ul, .msg.ai .body ol { margin: 0 0 10px; padding-left: 22px; }
-  .msg.ai .body code { background: var(--code); padding: 1px 5px; border-radius: 5px; font: 13px Consolas, "Cascadia Code", monospace; }
-  .msg.ai .body pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 12px; overflow-x: auto; position: relative; }
-  .msg.ai .body pre code { background: none; padding: 0; }
-  .msg.ai .body a { color: var(--accent); }
-  .copy { position: absolute; top: 6px; right: 6px; font-size: 12px; border: 1px solid var(--line); background: var(--card); border-radius: 6px; padding: 1px 8px; }
-  .tool { display: inline-block; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; margin: 0 6px 8px 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .err { color: var(--danger); white-space: pre-wrap; border-left: 3px solid var(--danger); padding: 4px 10px; margin: 6px 0; }
-  .note { color: var(--muted); font-size: 13px; border-left: 3px solid var(--line); padding: 4px 10px; margin: 6px 0; }
-  .thinking { color: var(--muted); font-size: 14px; }
-  .thinking::after { content: '…'; animation: blink 1s steps(2) infinite; }
+  .msg.user .bubble { background: var(--user); padding: 10px 16px; border-radius: 18px; max-width: 80%; white-space: pre-wrap; word-break: break-word; }
+  .msg.ai .body { word-break: break-word; font: 16px/1.75 var(--serif); }
+  .msg.ai .body p { margin: 0 0 12px; }
+  .msg.ai .body h1, .msg.ai .body h2, .msg.ai .body h3 { font-weight: 600; margin: 20px 0 8px; line-height: 1.4; }
+  .msg.ai .body h1 { font-size: 21px; } .msg.ai .body h2 { font-size: 19px; } .msg.ai .body h3 { font-size: 17px; }
+  .msg.ai .body ul, .msg.ai .body ol { margin: 0 0 12px; padding-left: 24px; }
+  .msg.ai .body li { margin: 2px 0; }
+  .msg.ai .body code { background: var(--code); border: 1px solid var(--line); padding: 0 5px; border-radius: 5px; font: 13.5px Consolas, "Cascadia Code", monospace; color: var(--danger); }
+  .msg.ai .body pre { background: var(--code); border: 1px solid var(--line); border-radius: 12px; padding: 36px 14px 14px; overflow-x: auto; position: relative; line-height: 1.55; }
+  .msg.ai .body pre code { background: none; border: 0; padding: 0; color: var(--text); }
+  .msg.ai .body a { color: var(--accent); text-underline-offset: 2px; }
+  .copy { position: absolute; top: 6px; right: 8px; font: 12px var(--sans); border: 0; background: none; color: var(--muted); border-radius: 6px; padding: 2px 8px; }
+  .copy:hover { background: var(--hover); color: var(--text); }
+  .tool { display: inline-block; font-size: 12.5px; color: var(--muted); background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 3px 10px; margin: 0 6px 8px 0; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .err { color: var(--danger); white-space: pre-wrap; border: 1px solid var(--danger); background: rgba(179,65,47,.06); border-radius: 10px; padding: 8px 12px; margin: 6px 0; font-size: 14px; }
+  .note { color: var(--muted); font: 13px var(--sans); border-left: 3px solid var(--line); padding: 4px 10px; margin: 6px 0; }
+  .thinking { color: var(--muted); font: 14px var(--sans); display: inline-flex; align-items: center; gap: 8px; }
+  .thinking .spark { width: 22px; height: 22px; animation: spin 2.4s cubic-bezier(.5,.1,.5,.9) infinite; }
+  .thinking::after { content: '…'; animation: blink 1s steps(2) infinite; margin-left: -6px; }
   @keyframes blink { 50% { opacity: .2; } }
-  .actions { margin-top: 4px; }
-  .actions button { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 0 6px 0 0; }
+  @keyframes spin { 0% { transform: rotate(0) scale(1); } 50% { transform: rotate(180deg) scale(.82); } 100% { transform: rotate(360deg) scale(1); } }
+  .actions { margin-top: 2px; }
+  .actions button { border: 0; background: none; color: var(--muted); font-size: 12px; padding: 3px 8px; border-radius: 6px; }
+  .actions button:hover { background: var(--hover); color: var(--text); }
 
   /* 輸入框 */
-  .composer { max-width: 820px; width: 100%; margin: 0 auto; padding: 8px 20px 18px; }
-  .box { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px 10px 10px 14px; display: flex; gap: 8px; align-items: flex-end; box-shadow: 0 1px 6px rgba(0,0,0,.05); }
-  .box:focus-within { border-color: var(--accent); }
-  textarea { flex: 1; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: inherit; max-height: 240px; min-height: 26px; }
-  #send { border: 0; border-radius: 10px; background: var(--accent); color: #fff; padding: 7px 14px; }
-  #send:disabled { opacity: .45; cursor: default; }
-  #send.stop { background: var(--danger); }
-  .hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 6px; }
+  .composer { max-width: 768px; width: 100%; margin: 0 auto; padding: 4px 24px 14px; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 14px 12px 10px 16px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 4px 20px rgba(0,0,0,.035); transition: border-color .15s, box-shadow .15s; }
+  .box:focus-within { border-color: rgba(127,127,127,.45); box-shadow: 0 4px 24px rgba(0,0,0,.07); }
+  textarea { width: 100%; border: 0; outline: 0; resize: none; background: none; color: var(--text); font: 16px/1.5 var(--sans); max-height: 240px; min-height: 26px; padding: 0; }
+  textarea::placeholder { color: var(--muted); opacity: .8; }
+  .box .row { display: flex; align-items: center; gap: 8px; }
+  .box .row .grow { flex: 1; }
+  .box select { border: 1px solid transparent; background: none; color: var(--muted); padding: 4px 6px; border-radius: 8px; cursor: pointer; max-width: 60%; }
+  .box select:hover { background: var(--hover); color: var(--text); }
+  .box select option { background: var(--card); color: var(--text); }
+  #send { border: 0; border-radius: 10px; background: var(--accent); color: #fff; width: 34px; height: 34px; display: grid; place-items: center; padding: 0; flex: none; transition: background .15s, opacity .15s; }
+  #send:hover:not(:disabled) { background: var(--accent-hover); }
+  #send svg { width: 17px; height: 17px; }
+  #send:disabled { opacity: .4; cursor: default; }
+  #send.stop { background: var(--text); color: var(--bg); }
+  .hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
 
-  @media (max-width: 760px) { aside { display: none; } }
+  /* MCP 連線狀態面板 */
+  .hbtn { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; color: var(--muted); }
+  .hbtn:hover { color: var(--text); }
+  .mcp-mask { position: fixed; inset: 0; background: rgba(0,0,0,.3); display: none; align-items: center; justify-content: center; z-index: 50; }
+  .mcp-mask.show { display: flex; }
+  .mcp-panel { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; width: min(860px, calc(100% - 32px)); max-height: calc(100% - 64px); display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+  .mcp-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .mcp-head .grow { flex: 1; }
+  .mcp-head button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; }
+  .mcp-head button:disabled { opacity: .5; cursor: default; }
+  .mcp-body { overflow-y: auto; padding: 12px 16px 16px; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+  .mcp-acc h3 { margin: 0 0 2px; font-size: 15px; }
+  .mcp-acc .meta { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .mcp-acc h4 { margin: 10px 0 4px; font-size: 12.5px; color: var(--muted); font-weight: 500; }
+  .mcp-row { display: flex; align-items: baseline; gap: 8px; font-size: 13.5px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  .mcp-row .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; transform: translateY(-1px); }
+  .mcp-row .n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mcp-row .s { font-size: 12px; color: var(--muted); flex: none; }
+  .dot.ok { background: #3c9a5f; } .dot.auth { background: #d39b2a; } .dot.fail { background: var(--danger); } .dot.other { background: var(--muted); }
+
+  @media (max-width: 760px) { aside { display: none; } .empty h2 { font-size: 28px; } }
 </style>
 </head>
 <body>
 <aside>
-  <div class="brand"><div class="dot">AI</div><div><b>AI 助理</b><small id="accLabel"></small></div></div>
+  <div class="brand"><span class="spark"></span><div><b>AI 助理</b><small id="accLabel"></small></div></div>
   <div class="switch" id="switch"></div>
   <div class="usage" id="usage" title="方案用量：每次 AI 回覆時更新"></div>
-  <button class="new" id="newBtn">＋ 新對話</button>
+  <button class="new" id="newBtn"><span class="plus">+</span>新對話</button>
   <div class="list" id="list"></div>
   <div class="foot" id="foot"></div>
 </aside>
 <main>
   <header>
     <h1 id="title">新對話</h1>
-    <label for="mode">模式</label>
-    <select id="mode" title="控制 AI 能不能動到工作資料夾裡的檔案">
-      <option value="default">只聊天、讀檔（安全）</option>
-      <option value="acceptEdits">可編輯檔案</option>
-      <option value="auto">自動（可改檔、跑指令，危險動作會擋）</option>
-      <option value="bypassPermissions">完全權限（不詢問，全部直接做）</option>
-      <option value="plan">只做規劃</option>
-    </select>
-    <label id="routeWrap" hidden title="由個人 AI 先判斷：只有查資料、法規、翻譯這類公開題目，才改寫後交給公司 AI 做；黑名單字詞一律留在個人"><input type="checkbox" id="autoRoute"> 自動分派</label>
+    <button class="hbtn" id="mcpBtn" title="看公司、個人帳號各連到哪些 MCP 工具">MCP 連線</button>
   </header>
+  <div class="mcp-mask" id="mcpMask">
+    <div class="mcp-panel" role="dialog" aria-label="MCP 連線狀態">
+      <div class="mcp-head"><b>MCP 連線狀態</b><span class="grow"></span><button id="mcpRefresh">重新檢查</button><button id="mcpClose" title="關閉">✕</button></div>
+      <div class="mcp-body" id="mcpBody"></div>
+    </div>
+  </div>
   <div id="scroll"><div id="msgs"></div></div>
   <div class="uibar" id="uibar"><span id="uitext"></span><button class="go" id="uiApply">套用並重新整理</button><button id="uiDiscard">放棄變更</button><button id="uiRevert">還原上一版</button></div>
   <div class="composer">
     <div class="box">
-      <textarea id="input" rows="1" placeholder="輸入訊息，Enter 送出，Shift+Enter 換行"></textarea>
-      <button id="send" disabled>送出</button>
+      <textarea id="input" rows="1" placeholder="有什麼可以幫你的嗎？（Enter 送出，Shift+Enter 換行）"></textarea>
+      <div class="row">
+        <select id="mode" title="模式：控制 AI 能不能動到工作資料夾裡的檔案">
+          <option value="default">只聊天、讀檔（安全）</option>
+          <option value="acceptEdits">可編輯檔案</option>
+          <option value="auto">自動（可改檔、跑指令，危險動作會擋）</option>
+          <option value="bypassPermissions">完全權限（不詢問，全部直接做）</option>
+          <option value="plan">只做規劃</option>
+        </select>
+        <label id="routeWrap" hidden title="由個人 AI 先判斷：只有查資料、法規、翻譯這類公開題目，才改寫後交給公司 AI 做；黑名單字詞一律留在個人"><input type="checkbox" id="autoRoute"> 自動分派</label>
+        <span class="grow"></span>
+        <button id="send" title="送出" disabled></button>
+      </div>
     </div>
     <div class="hint">AI 可能會出錯，重要內容請自行確認。</div>
   </div>
@@ -150,6 +218,22 @@
   const TOKEN = sessionStorage.getItem('t') || '';
 
   const $ = (id) => document.getElementById(id);
+  // 放射狀小火花圖示（純 SVG，不載入外部檔案）
+  const SPARK = (() => {
+    const L = [10, 8.2, 9.6, 7.6, 10, 8.4, 9.2, 7.8, 9.8, 8];
+    let s = '';
+    for (let i = 0; i < L.length; i++) {
+      const a = ((i * 36) - 90 + (i % 2 ? 7 : 0)) * Math.PI / 180, r0 = 1.4;
+      s += '<line x1="' + (12 + Math.cos(a) * r0).toFixed(2) + '" y1="' + (12 + Math.sin(a) * r0).toFixed(2) +
+           '" x2="' + (12 + Math.cos(a) * L[i]).toFixed(2) + '" y2="' + (12 + Math.sin(a) * L[i]).toFixed(2) + '"/>';
+    }
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><g stroke="currentColor" stroke-width="2.4" stroke-linecap="round">' + s + '</g></svg>';
+  })();
+  const ICON_SEND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/></svg>';
+  const ICON_STOP = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></svg>';
+  const thinkingHtml = (t) => '<div class="thinking"><span class="spark">' + SPARK + '</span>' + t + '</div>';
+  document.querySelectorAll('.spark').forEach((e) => (e.innerHTML = SPARK));
+  const setHome = (v) => document.querySelector('main').classList.toggle('home', v);
   const listEl = $('list'), msgsEl = $('msgs'), input = $('input'), sendBtn = $('send'), titleEl = $('title'), modeEl = $('mode'), scrollEl = $('scroll');
   let current = null;      // 目前的對話
   let projects = [];       // 目前帳號的專案
@@ -228,7 +312,10 @@
 
   function renderEmpty() {
     const a = curAccount();
-    msgsEl.innerHTML = '<div class="empty"><h2>今天要處理什麼？</h2><div></div></div>';
+    const hr = new Date().getHours();
+    const greet = hr < 5 ? '夜深了' : hr < 11 ? '早安' : hr < 14 ? '午安' : hr < 18 ? '下午好' : '晚安';
+    msgsEl.innerHTML = '<div class="empty"><h2><span class="spark">' + SPARK + '</span>' + greet + '，今天要處理什麼？</h2><div></div></div>';
+    setHome(true);
     const pr = selProject && projOf(selProject);
     msgsEl.querySelector('.empty div').textContent = a ? '目前使用「' + a.name + '」帳號' + (pr ? '，專案「' + pr.name + '」' : '') + '，檔案會放在 ' + (pr ? pr.workDir : a.workDir) : '';
   }
@@ -288,6 +375,7 @@
     titleEl.textContent = conv.title;
     msgsEl.innerHTML = '';
     if (!conv.messages.length) return renderEmpty();
+    setHome(false);
     for (const msg of conv.messages) {
       if (msg.role === 'user') msgsEl.appendChild(userEl(msg.text));
       else {
@@ -315,7 +403,7 @@
     if (addFn) d.appendChild(rowBtn('＋', '新增專案', addFn));
     listEl.appendChild(d);
   }
-  function convRow(c, sub) {
+  function convRow(c, sub, drag) {
     const d = document.createElement('div'); d.className = 'item' + (sub ? ' sub' : '') + (current && current.id === c.id ? ' active' : '');
     const s = document.createElement('span'); s.textContent = c.title; d.appendChild(s);
     if (!sub && c.projectId && projOf(c.projectId)) { const k = document.createElement('small'); k.className = 'ctx'; k.textContent = projOf(c.projectId).name; d.appendChild(k); }
@@ -336,9 +424,91 @@
       }),
     );
     d.onclick = () => openConv(c.id);
+    if (drag) makeConvDraggable(d, c);
     listEl.appendChild(d);
   }
-  function projRow(pr) {
+  // ---------- 拖移排序（專案、對話） ----------
+  // drag = { kind: 'proj' | 'conv', id, pid }；pid＝對話所在的專案（null＝不在專案）
+  let drag = null;
+  let convs = [];
+  const clearDrop = () => listEl.querySelectorAll('.drop-before, .drop-after, .drop-into').forEach((x) => x.classList.remove('drop-before', 'drop-after', 'drop-into'));
+  // 同一群組（同專案或「對話」）的對話：排過的照順序，沒排過的（例如新對話）放最上面、按時間
+  function sortConvs(list) {
+    const fresh = list.filter((c) => typeof c.order !== 'number');
+    const placed = list.filter((c) => typeof c.order === 'number').sort((a, b) => a.order - b.order);
+    return fresh.concat(placed);
+  }
+  const groupOf = (pid) => sortConvs(convs.filter((c) => (pid ? c.projectId === pid : !c.projectId || !projOf(c.projectId))));
+  function showLine(d, e) {
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    const r = d.getBoundingClientRect(); const after = e.clientY > r.top + r.height / 2;
+    const cls = after ? 'drop-after' : 'drop-before';
+    if (!d.classList.contains(cls)) { clearDrop(); d.classList.add(cls); }
+  }
+  function showInto(d, e) {
+    e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+    if (!d.classList.contains('drop-into')) { clearDrop(); d.classList.add('drop-into'); }
+  }
+  function dragBase(d, info) {
+    d.draggable = true; d.title = '按住拖移可調整順序';
+    d.ondragstart = (e) => { if (busy) return e.preventDefault(); e.stopPropagation(); drag = info; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', info.id); d.classList.add('dragging'); };
+    d.ondragend = () => { drag = null; d.classList.remove('dragging'); clearDrop(); };
+    d.ondragleave = (e) => { if (!d.contains(e.relatedTarget)) d.classList.remove('drop-before', 'drop-after', 'drop-into'); };
+  }
+  // 把對話移到 pid 群組，插在 targetId 前／後（targetId 沒給＝放最後）
+  async function dropConv(from, pid, targetId, after) {
+    const c = convs.find((x) => x.id === from.id); if (!c) return;
+    try {
+      if ((from.pid || null) !== (pid || null)) {
+        await api('/api/conversations/' + c.id + '/update', { method: 'POST', body: JSON.stringify({ projectId: pid || null }) });
+        if (current && current.id === c.id) { current.projectId = pid || null; selProject = pid || null; }
+        if (pid) { expanded.add(pid); saveExpanded(); }
+      }
+      const ids = groupOf(pid).map((x) => x.id).filter((id) => id !== c.id);
+      const at = targetId ? ids.indexOf(targetId) : -1;
+      if (at < 0) ids.push(c.id); else ids.splice(at + (after ? 1 : 0), 0, c.id);
+      await api('/api/conversations/order', { method: 'POST', body: JSON.stringify({ account: accountId, ids }) });
+    } catch (err) { alert(err.message); }
+    loadList();
+  }
+  function makeDraggable(d, pr) {
+    dragBase(d, { kind: 'proj', id: pr.id });
+    d.ondragover = (e) => {
+      if (!drag || drag.id === pr.id) return;
+      if (drag.kind === 'conv') return showInto(d, e);
+      showLine(d, e);
+    };
+    d.ondrop = async (e) => {
+      e.preventDefault();
+      const after = d.classList.contains('drop-after'); const from = drag;
+      clearDrop(); drag = null;
+      if (!from || from.id === pr.id) return;
+      if (from.kind === 'conv') return dropConv(from, pr.id, null, false);
+      const ids = projects.filter((x) => !x.virtual && x.id !== from.id).map((x) => x.id);
+      ids.splice(ids.indexOf(pr.id) + (after ? 1 : 0), 0, from.id);
+      try { await api('/api/projects/order', { method: 'POST', body: JSON.stringify({ account: accountId, ids }) }); } catch (err) { alert(err.message); }
+      loadList();
+    };
+  }
+  // 「調整這個介面」那列：只接受對話拖進來，本身不能拖
+  function makeConvTarget(d, pid) {
+    d.ondragover = (e) => { if (drag && drag.kind === 'conv') showInto(d, e); };
+    d.ondragleave = (e) => { if (!d.contains(e.relatedTarget)) d.classList.remove('drop-into'); };
+    d.ondrop = (e) => { e.preventDefault(); const from = drag; clearDrop(); drag = null; if (from && from.kind === 'conv') dropConv(from, pid, null, false); };
+  }
+  function makeConvDraggable(d, c) {
+    const pid = c.projectId && projOf(c.projectId) ? c.projectId : null;
+    dragBase(d, { kind: 'conv', id: c.id, pid });
+    d.ondragover = (e) => { if (drag && drag.kind === 'conv' && drag.id !== c.id) showLine(d, e); };
+    d.ondrop = (e) => {
+      e.preventDefault();
+      const after = d.classList.contains('drop-after'); const from = drag;
+      clearDrop(); drag = null;
+      if (!from || from.kind !== 'conv' || from.id === c.id) return;
+      dropConv(from, pid, c.id, after);
+    };
+  }
+  function projRow(pr, drag) {
     const d = document.createElement('div'); d.className = 'item proj' + (pr.virtual ? ' ui' : '') + (selProject === pr.id ? ' sel' : '');
     const s = document.createElement('span'); s.textContent = pr.name; s.title = pr.workDir; d.appendChild(s);
     if (!pr.virtual) d.append(
@@ -360,12 +530,14 @@
       saveExpanded();
       selProject = pr.id; current = null; titleEl.textContent = '新對話'; renderEmpty(); loadList(); input.focus();
     };
+    if (drag && !pr.virtual) makeDraggable(d, pr);
+    else if (drag && pr.virtual) makeConvTarget(d, pr.id);
     listEl.appendChild(d);
     return d;
   }
   async function newProject() {
     const name = prompt('專案名稱'); if (!name) return;
-    const dir = prompt('這個專案的工作資料夾（完整路徑，例如 D:\\ai\\BEAI-Revit-Lab-company）\n留空＝在帳號工作資料夾下自動建一個同名資料夾', '');
+    const dir = prompt('這個專案的工作資料夾（完整路徑，例如 D:\\work\\專案A）\n留空＝在帳號工作資料夾下自動建一個同名資料夾', '');
     if (dir === null) return;
     const pr = await (await api('/api/projects', { method: 'POST', body: JSON.stringify({ account: accountId, name, workDir: dir }) })).json();
     selProject = pr.id; expanded.add(pr.id); saveExpanded();
@@ -385,26 +557,32 @@
       api('/api/projects?account=' + encodeURIComponent(accountId)).then((r) => r.json()),
       api('/api/conversations?account=' + encodeURIComponent(accountId)).then((r) => r.json()),
     ]);
-    projects = pr.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
+    // 依拖移排好的順序；還沒排過的放後面、按名稱
+    const ord = (x) => (typeof x.order === 'number' ? x.order : 1e9);
+    projects = pr.sort((a, b) => ord(a) - ord(b) || a.name.localeCompare(b.name, 'zh-Hant'));
     projects.unshift(UI_PROJ);
     if (selProject && !projOf(selProject)) selProject = null;
+    convs = cv;
     listEl.innerHTML = '';
     const pinnedP = projects.filter((x) => x.pinned), pinnedC = cv.filter((c) => c.pinned);
     if (pinnedP.length || pinnedC.length) {
       section('已釘選');
-      pinnedP.forEach(projRow); pinnedC.forEach((c) => convRow(c, false));
+      pinnedP.forEach((p) => projRow(p)); pinnedC.forEach((c) => convRow(c, false));
     }
     section('專案', newProject);
     if (!projects.length) { const n = document.createElement('div'); n.className = 'sec'; n.textContent = '按 ＋ 新增專案（一個專案＝一個資料夾）'; listEl.appendChild(n); }
     for (const p of projects) {
-      projRow(p);
-      if (expanded.has(p.id)) cv.filter((c) => c.projectId === p.id).forEach((c) => convRow(c, true));
+      projRow(p, true);
+      if (expanded.has(p.id)) groupOf(p.id).forEach((c) => convRow(c, true, true));
     }
     await renderInbox();
     section('對話');
-    const secC = listEl.lastChild; secC.style.cursor = 'pointer'; secC.title = '點這裡：新對話不放進任何專案';
+    const secC = listEl.lastChild; secC.style.cursor = 'pointer'; secC.title = '點這裡：新對話不放進任何專案（也可以把專案裡的對話拖到這裡移出專案）';
     secC.onclick = () => { if (busy) return; selProject = null; current = null; titleEl.textContent = '新對話'; renderEmpty(); loadList(); };
-    cv.filter((c) => !c.projectId || !projOf(c.projectId)).forEach((c) => convRow(c, false));
+    secC.ondragover = (e) => { if (drag && drag.kind === 'conv') { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (!secC.classList.contains('drop-into')) { clearDrop(); secC.classList.add('drop-into'); } } };
+    secC.ondragleave = (e) => { if (!secC.contains(e.relatedTarget)) secC.classList.remove('drop-into'); };
+    secC.ondrop = (e) => { e.preventDefault(); const from = drag; clearDrop(); drag = null; if (from && from.kind === 'conv') dropConv(from, null, null, false); };
+    groupOf(null).forEach((c) => convRow(c, false, true));
     renderFoot(); refreshUiBar();
   }
 
@@ -512,7 +690,8 @@
   function setBusy(v) {
     busy = v;
     if (accounts.length) renderSwitch();
-    sendBtn.textContent = v ? '停止' : '送出';
+    sendBtn.innerHTML = v ? ICON_STOP : ICON_SEND;
+    sendBtn.title = v ? '停止' : '送出';
     sendBtn.classList.toggle('stop', v);
     updateSend();
   }
@@ -532,17 +711,18 @@
       }
     }
     if (!current.messages.length) msgsEl.innerHTML = '';
+    setHome(false);
     input.value = ''; autosize();
     current.messages.push({ role: 'user', text });
     msgsEl.appendChild(userEl(text));
     const el = aiEl(); msgsEl.appendChild(el);
     const body = el.querySelector('.body'), extra = el.querySelector('.extra');
-    body.innerHTML = '<div class="thinking">思考中</div>';
+    body.innerHTML = thinkingHtml('思考中');
     toBottom(true);
 
     // 回覆可能分成好幾段（中間夾著工具使用）
     const segs = ['']; let full = '';
-    const paint = () => { body.innerHTML = md(segs.filter(Boolean).join('\n\n')) || '<div class="thinking">處理中</div>'; toBottom(); };
+    const paint = () => { body.innerHTML = md(segs.filter(Boolean).join('\n\n')) || thinkingHtml('處理中'); toBottom(); };
 
     abortCtl = new AbortController();
     try {
@@ -594,8 +774,65 @@
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } // isComposing：注音選字時按 Enter 不會誤送
   });
+  sendBtn.innerHTML = ICON_SEND;
   sendBtn.onclick = () => (busy ? stop() : send());
   $('newBtn').onclick = newConv;
+
+  // ---------- MCP 連線狀態 ----------
+  const MCP_GROUPS = [['ok', '已連線'], ['auth', '需要登入授權'], ['fail', '連線失敗'], ['other', '其他']];
+  let mcpLoading = false;
+  function mcpRender(data, loading) {
+    const body = $('mcpBody'); body.innerHTML = '';
+    for (const a of data.accounts) {
+      const r = data.results[a.id];
+      const box = document.createElement('div'); box.className = 'mcp-acc';
+      const h = document.createElement('h3'); h.textContent = a.name; box.appendChild(h);
+      const meta = document.createElement('div'); meta.className = 'meta';
+      if (loading) meta.textContent = '檢查中…（每個工具都要試連一次，可能要等幾十秒）';
+      else if (!r) meta.textContent = '還沒檢查過';
+      else {
+        const ok = r.servers.filter((s) => s.state === 'ok').length;
+        meta.textContent = '共 ' + r.servers.length + ' 個，已連線 ' + ok + ' 個　·　檢查時間 ' + new Date(r.at).toLocaleString('zh-TW', { hour12: false });
+      }
+      box.appendChild(meta);
+      if (r && r.error && !loading) { const e = document.createElement('div'); e.className = 'err'; e.textContent = r.error; box.appendChild(e); }
+      if (r && !r.error && !r.servers.length && !loading) { const n = document.createElement('div'); n.className = 'note'; n.textContent = '這個帳號沒有設定任何 MCP。'; box.appendChild(n); }
+      if (r && !loading) for (const [st, label] of MCP_GROUPS) {
+        const list = r.servers.filter((s) => s.state === st); if (!list.length) continue;
+        const h4 = document.createElement('h4'); h4.textContent = label + '（' + list.length + '）'; box.appendChild(h4);
+        for (const s of list) {
+          const row = document.createElement('div'); row.className = 'mcp-row'; row.title = s.target + '\n' + s.statusText;
+          const dot = document.createElement('span'); dot.className = 'dot ' + st;
+          const n = document.createElement('span'); n.className = 'n'; n.textContent = s.cloud ? s.name.replace(/^claude\.ai /i, '') : s.name;
+          const t = document.createElement('span'); t.className = 's'; t.textContent = s.cloud ? 'claude.ai 連接器' : '本機設定';
+          row.append(dot, n, t); box.appendChild(row);
+        }
+      }
+      body.appendChild(box);
+    }
+    if (!loading && data.accounts.some((a) => (data.results[a.id] || { servers: [] }).servers.some((s) => s.state === 'auth'))) {
+      const n = document.createElement('div'); n.className = 'note'; n.style.gridColumn = '1 / -1';
+      n.textContent = '「需要登入授權」的工具：claude.ai 連接器請到 claude.ai 網站的「設定 → 連接器」連線；本機設定的請在該帳號的 Claude Code 終端機輸入 /mcp 登入。';
+      body.appendChild(n);
+    }
+  }
+  async function mcpLoad(refresh) {
+    if (mcpLoading) return;
+    mcpLoading = true; $('mcpRefresh').disabled = true;
+    try {
+      if (refresh) mcpRender({ accounts, results: {} }, true);
+      const data = await (await api('/api/mcp' + (refresh ? '?refresh=1' : ''))).json();
+      // 第一次打開還沒有任何結果時，自動檢查一次
+      if (!refresh && data.accounts.every((a) => !data.results[a.id])) { mcpLoading = false; return mcpLoad(true); }
+      mcpRender(data, false);
+    } catch (e) { $('mcpBody').innerHTML = ''; const d = document.createElement('div'); d.className = 'err'; d.textContent = e.message; $('mcpBody').appendChild(d); }
+    mcpLoading = false; $('mcpRefresh').disabled = false;
+  }
+  $('mcpBtn').onclick = () => { $('mcpMask').classList.add('show'); mcpLoad(false); };
+  $('mcpRefresh').onclick = () => mcpLoad(true);
+  $('mcpClose').onclick = () => $('mcpMask').classList.remove('show');
+  $('mcpMask').onclick = (e) => { if (e.target === $('mcpMask')) $('mcpMask').classList.remove('show'); };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('mcpMask').classList.remove('show'); });
 
   (async () => {
     try {

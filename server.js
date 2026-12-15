@@ -112,7 +112,7 @@ function save() {
   }, 200);
 }
 const findConv = (id) => conversations.find((c) => c.id === id);
-const summary = (c) => ({ id: c.id, title: c.title, updated: c.updated, account: c.account, projectId: c.projectId || null, pinned: !!c.pinned });
+const summary = (c) => ({ id: c.id, title: c.title, updated: c.updated, account: c.account, projectId: c.projectId || null, pinned: !!c.pinned, order: typeof c.order === 'number' ? c.order : null });
 
 // ---------- 專案（每個專案＝一個工作資料夾＋底下的對話） ----------
 const PROJ_FILE = path.join(DATA_DIR, 'projects.json');
@@ -371,6 +371,54 @@ async function fetchUsage(acc) {
     return true;
   } catch (e) { console.log('用量查詢失敗 ' + acc.id + '：' + e.message); return false; }
 }
+// ---------- MCP 連線狀態：用該帳號的設定跑 `claude mcp list`，結果記在 data\mcp.json ----------
+const MCP_FILE = path.join(DATA_DIR, 'mcp.json');
+let mcpCache = {};
+try { mcpCache = JSON.parse(fs.readFileSync(MCP_FILE, 'utf8')) || {}; } catch { mcpCache = {}; }
+const mcpChecking = {};
+function parseMcpList(out) {
+  const servers = [];
+  for (const raw of String(out).split(/\r?\n/)) {
+    const line = raw.trim();
+    const dash = line.lastIndexOf(' - '); const colon = line.indexOf(': ');
+    if (dash < 0 || colon < 0 || colon > dash) continue;
+    const name = line.slice(0, colon).trim();
+    const target = line.slice(colon + 2, dash).trim();
+    const statusText = line.slice(dash + 3).replace(/^[✔✓✗✘!⚠×]\s*/u, '').trim();
+    let state = 'other';
+    if (/fail|error|timeout|✗|✘/i.test(line.slice(dash))) state = 'fail';
+    else if (/needs? auth|authenticat/i.test(statusText)) state = 'auth';
+    else if (/connected/i.test(statusText)) state = 'ok';
+    servers.push({ name, target: target.slice(0, 300), state, statusText: statusText.slice(0, 120), cloud: /^claude\.ai /i.test(name) });
+  }
+  return servers;
+}
+function checkMcp(acc) {
+  if (mcpChecking[acc.id]) return mcpChecking[acc.id];
+  mcpChecking[acc.id] = new Promise((resolve) => {
+    let out = '', err = '', done = false;
+    const child = spawn(CONFIG.claudeCommand, ['mcp', 'list'], {
+      cwd: acc.workDir, env: claudeEnv(acc), windowsHide: true,
+      shell: IS_WIN && !/\.exe$/i.test(CONFIG.claudeCommand),
+    });
+    const finish = (error) => {
+      if (done) return; done = true; clearTimeout(timer);
+      const servers = parseMcpList(out);
+      const r = { at: Date.now(), servers, error: servers.length ? null : (error || (/no mcp servers/i.test(out) ? null : friendlyError((err || out).trim().slice(0, 500) || '沒有取得結果', acc))) };
+      mcpCache[acc.id] = r;
+      try { fs.writeFileSync(MCP_FILE, JSON.stringify(mcpCache)); } catch {}
+      delete mcpChecking[acc.id]; resolve(r);
+    };
+    const timer = setTimeout(() => { killTree(child); finish('檢查逾時（超過 2 分鐘）'); }, 120000);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { if (out.length < 2e5) out += d; });
+    child.stderr.on('data', (d) => { if (err.length < 2e4) err += d; });
+    child.on('error', (e) => finish(e.code === 'ENOENT' ? '找不到 claude 指令' : '無法執行：' + e.message));
+    child.on('close', () => finish(null));
+  });
+  return mcpChecking[acc.id];
+}
+
 const SESSION_RE = /^[0-9a-f-]{36}$/i;
 // auto＝和終端機的自動模式一樣（安全的動作直接做、危險的擋下）；bypassPermissions＝完全不詢問
 const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
@@ -552,6 +600,13 @@ const server = http.createServer(async (req, res) => {
       conversations.push(c); save();
       return json(res, 200, summary(c));
     }
+    if (p === '/api/conversations/order' && req.method === 'POST') {
+      // 拖移排序：依傳來的 id 順序記下同一群組裡每個對話的位置
+      const body = await readBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 5000) : [];
+      ids.forEach((id, i) => { const c = findConv(id); if (c && (!body.account || c.account === body.account)) c.order = i; });
+      save(); return json(res, 200, { ok: true });
+    }
     if (p === '/api/ui/status' && req.method === 'GET') {
       syncUiDev(false);
       let backups = [];
@@ -627,6 +682,16 @@ const server = http.createServer(async (req, res) => {
       const live = await fetchUsage(acc);
       return json(res, 200, { live, limits: limits[acc.id] || {} });
     }
+    if (p === '/api/mcp' && req.method === 'GET') {
+      // 不帶 refresh＝回上次的結果；refresh=1＝重新檢查（所有帳號同時跑）
+      const refresh = url.searchParams.get('refresh') === '1';
+      const out = {};
+      await Promise.all(ACCOUNTS.map(async (a) => {
+        out[a.id] = refresh ? await checkMcp(a) : (mcpCache[a.id] || null);
+        if (out[a.id]) out[a.id] = { ...out[a.id], checking: !!mcpChecking[a.id] };
+      }));
+      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir })), results: out });
+    }
     if (p === '/api/projects' && req.method === 'GET') {
       const acc = url.searchParams.get('account');
       return json(res, 200, projects.filter((x) => !acc || x.account === acc));
@@ -641,6 +706,13 @@ const server = http.createServer(async (req, res) => {
       const pr = { id: crypto.randomUUID(), account: acc.id, name, workDir, pinned: false, created: Date.now() };
       projects.push(pr); saveProjects();
       return json(res, 200, pr);
+    }
+    if (p === '/api/projects/order' && req.method === 'POST') {
+      // 拖移排序：依傳來的 id 順序記下每個專案的位置
+      const body = await readBody(req);
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      ids.forEach((id, i) => { const pr = findProject(id); if (pr && (!body.account || pr.account === body.account)) pr.order = i; });
+      saveProjects(); return json(res, 200, { ok: true });
     }
     const pm = p.match(/^\/api\/projects\/([0-9a-f-]{36})$/i);
     if (pm) {
@@ -683,7 +755,7 @@ const server = http.createServer(async (req, res) => {
           const pr = body.projectId && findProject(body.projectId);
           const np = body.projectId === UI_PROJECT ? UI_PROJECT : (pr && pr.account === conv.account ? pr.id : null);
           // 換資料夾後舊的 Claude 工作階段接不上，下一則訊息開新階段
-          if (np !== (conv.projectId || null)) { conv.projectId = np; conv.sessionId = null; }
+          if (np !== (conv.projectId || null)) { conv.projectId = np; conv.sessionId = null; delete conv.order; }
         }
         save(); return json(res, 200, summary(conv));
       }
@@ -737,7 +809,9 @@ const server = http.createServer(async (req, res) => {
         console.log('自動分派給公司 AI（' + dec.why + '）');
         send('notice', { message: '這題交給公司 AI 處理，送出的題目：' + dec.task });
         const job = { id: conv.id, account: EXCHANGE.from, projectId: null, sessionId: null, messages: [] };
-        runClaude(job, dec.task, 'default', sendWrap, (err, answer) => {
+        // 公司 AI 沒被要求時常憑記憶回答：開了網路搜尋就固定附上查證要求（不含使用者內容）
+        const jobPrompt = dec.task + (getAccount(EXCHANGE.from).webSearch ? '\n\n（如果涉及法規、標準、版本、數據等事實，請先用網路搜尋查證再回答，並在最後列出來源網址；查不到的部分請直接說明，不要只憑記憶作答。翻譯或不需查證的題目直接回答即可。）' : '');
+        runClaude(job, jobPrompt, 'default', sendWrap, (err, answer) => {
           delete usageCache[EXCHANGE.from];
           let file = null;
           if (answer) { try { file = saveInbox('自動分派_' + dec.task.slice(0, 20), '# 題目\n' + dec.task + '\n\n# 公司 AI 的回覆\n' + answer); } catch {} }
