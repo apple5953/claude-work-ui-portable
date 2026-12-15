@@ -89,7 +89,9 @@ for (const a of ACCOUNTS) {
 }
 
 // 每次啟動產生一組隨機 token，避免其他網頁偷偷呼叫本機 API
-const TOKEN = crypto.randomBytes(24).toString('hex');
+// 介面自我更新後重啟時沿用同一組 token，瀏覽器不用重開
+const TOKEN = /^[0-9a-f]{48}$/.test(process.env.CWU_TOKEN || '') ? process.env.CWU_TOKEN : crypto.randomBytes(24).toString('hex');
+delete process.env.CWU_TOKEN;
 fs.writeFileSync(TOKEN_FILE, TOKEN);
 
 // ---------- 對話儲存 ----------
@@ -124,7 +126,63 @@ function projectDir(acc, name, workDir) {
   return path.join(acc.workDir, safeName(name));
 }
 // 對話實際工作的資料夾：有專案用專案資料夾，否則用帳號工作資料夾
+// ---------- 「調整這個介面」：AI 只改開發複本 ui-dev，人按「套用」才換到正式版 ----------
+const UI_PROJECT = '__ui__';
+const UI_DEV_DIR = path.join(APP_DIR, 'ui-dev');
+const UI_BACKUP_DIR = path.join(DATA_DIR, 'ui-backup');
+const UI_FILES = ['public/index.html', 'server.js'];
+const UI_RULES = `# 規則（給 AI）
+你正在修改「AI 助理」聊天介面本身。這個資料夾是開發複本，改完由使用者按「套用」才會生效。
+- 只改 public/index.html（畫面）和 server.js（本機伺服器）。不要新增其他要執行的檔案。
+- 不可載入任何外部網址的 JS／CSS／字型，不可把資料傳到外部。
+- server.js 只能綁 127.0.0.1；不可拿掉 Host 檢查、X-Token 檢查；不可讀取或回傳登入憑證以外的用途。
+- 不可寫 C 槽、不可寫死路徑；新資料放 DATA_DIR（data\\）底下。
+- 畫面文字用繁體中文；改完用一兩句話說明改了什麼，提醒使用者按「套用」。
+`;
+// .base.json 記錄複本建立時正式版的內容雜湊：分得出「AI 改了什麼」和「正式版被更新過」
+const sha = (f) => { try { return crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } catch { return ''; } };
+const BASE_FILE = path.join(UI_DEV_DIR, '.base.json');
+const readBase = () => { try { return JSON.parse(fs.readFileSync(BASE_FILE, 'utf8')); } catch { return null; } };
+function syncUiDev(force) {
+  fs.mkdirSync(path.join(UI_DEV_DIR, 'public'), { recursive: true });
+  let base = readBase();
+  const devEdited = base && UI_FILES.some((f) => sha(path.join(UI_DEV_DIR, f)) !== base[f]);
+  const liveMoved = base && UI_FILES.some((f) => sha(path.join(APP_DIR, f)) !== base[f]);
+  // 正式版被更新過、而複本沒被 AI 改過 → 自動換成最新的正式版
+  if (force || !base || (liveMoved && !devEdited)) {
+    base = {};
+    for (const f of UI_FILES) { fs.copyFileSync(path.join(APP_DIR, f), path.join(UI_DEV_DIR, f)); base[f] = sha(path.join(APP_DIR, f)); }
+    fs.writeFileSync(BASE_FILE, JSON.stringify(base));
+  }
+  fs.writeFileSync(path.join(UI_DEV_DIR, 'CLAUDE.md'), UI_RULES);
+}
+function uiChanged() {
+  const base = readBase() || {};
+  return UI_FILES.filter((f) => sha(path.join(UI_DEV_DIR, f)) !== base[f]);
+}
+const uiConflict = () => { const base = readBase() || {}; return UI_FILES.some((f) => sha(path.join(APP_DIR, f)) !== base[f]); };
+function checkUiFiles() {
+  const vm = require('vm');
+  const html = fs.readFileSync(path.join(UI_DEV_DIR, 'public/index.html'), 'utf8');
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)];
+  if (/<script[^>]+src\s*=\s*["']?\s*(https?:)?\/\//i.test(html) || /<link[^>]+href\s*=\s*["']?\s*(https?:)?\/\//i.test(html)) throw new Error('畫面載入了外部網址的程式或樣式，不允許');
+  for (const m of scripts) new vm.Script(m[1], { filename: 'index.html' });
+  const src = fs.readFileSync(path.join(UI_DEV_DIR, 'server.js'), 'utf8');
+  new vm.Script('(function(){' + src.replace(/^#!.*\n/, '') + '\n})', { filename: 'server.js' });
+  if (!/ALLOWED_HOSTS/.test(src) || !/x-token/i.test(src) || !/'127\.0\.0\.1'/.test(src)) throw new Error('server.js 拿掉了本機限制或 token 檢查，不允許');
+}
+function restartSelf() {
+  // 先關掉監聽，再用同樣方式在背景重新啟動自己（隱藏視窗、沿用 token）
+  server.close();
+  const child = spawn(process.execPath, [path.join(APP_DIR, 'server.js')], {
+    cwd: APP_DIR, detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, CWU_TOKEN: TOKEN },
+  });
+  child.unref();
+  setTimeout(shutdown, 300);
+}
+
 function convWorkDir(conv) {
+  if (conv.projectId === UI_PROJECT) { syncUiDev(false); return UI_DEV_DIR; }
   const pr = conv.projectId && findProject(conv.projectId);
   return pr ? pr.workDir : getAccount(conv.account).workDir;
 }
@@ -366,9 +424,51 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const accId = getAccount(body.account).id;
       const pr = body.projectId && findProject(body.projectId);
-      const c = { id: crypto.randomUUID(), account: accId, projectId: pr && pr.account === accId ? pr.id : null, pinned: false, title: '新對話', sessionId: null, messages: [], updated: Date.now() };
+      const c = { id: crypto.randomUUID(), account: accId, projectId: body.projectId === UI_PROJECT ? UI_PROJECT : (pr && pr.account === accId ? pr.id : null), pinned: false, title: '新對話', sessionId: null, messages: [], updated: Date.now() };
       conversations.push(c); save();
       return json(res, 200, summary(c));
+    }
+    if (p === '/api/ui/status' && req.method === 'GET') {
+      syncUiDev(false);
+      let backups = [];
+      try { backups = fs.readdirSync(UI_BACKUP_DIR).sort(); } catch {}
+      return json(res, 200, { changed: uiChanged(), canRevert: backups.length > 0 });
+    }
+    if (p === '/api/ui/apply' && req.method === 'POST') {
+      if (running.size) return json(res, 409, { error: '還有對話在回覆中，等它結束再套用' });
+      const changed = uiChanged();
+      if (!changed.length) return json(res, 200, { changed: [] });
+      if (uiConflict()) return json(res, 409, { error: '這段期間程式已經更新過，這次的修改可能會蓋掉新版。請按「放棄變更」後再請 AI 重做一次。' });
+      try { checkUiFiles(); } catch (e) { return json(res, 400, { error: '檢查沒通過，沒有套用：' + e.message }); }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const bdir = path.join(UI_BACKUP_DIR, stamp);
+      for (const f of UI_FILES) { fs.mkdirSync(path.dirname(path.join(bdir, f)), { recursive: true }); fs.copyFileSync(path.join(APP_DIR, f), path.join(bdir, f)); }
+      for (const f of changed) fs.copyFileSync(path.join(UI_DEV_DIR, f), path.join(APP_DIR, f));
+      syncUiDev(true); // 套用後複本＝新的正式版
+      console.log('介面已套用 AI 修改：' + changed.join('、') + '（備份 ' + stamp + '）');
+      const restart = changed.includes('server.js');
+      json(res, 200, { changed, restart });
+      if (restart) setTimeout(restartSelf, 200);
+      return;
+    }
+    if (p === '/api/ui/discard' && req.method === 'POST') {
+      syncUiDev(true); return json(res, 200, { ok: true });
+    }
+    if (p === '/api/ui/revert' && req.method === 'POST') {
+      if (running.size) return json(res, 409, { error: '還有對話在回覆中' });
+      let backups = [];
+      try { backups = fs.readdirSync(UI_BACKUP_DIR).sort(); } catch {}
+      const last = backups.pop();
+      if (!last) return json(res, 400, { error: '沒有可以還原的上一版' });
+      const bdir = path.join(UI_BACKUP_DIR, last);
+      const restart = !fs.readFileSync(path.join(bdir, 'server.js')).equals(fs.readFileSync(path.join(APP_DIR, 'server.js')));
+      for (const f of UI_FILES) fs.copyFileSync(path.join(bdir, f), path.join(APP_DIR, f));
+      fs.rmSync(bdir, { recursive: true, force: true });
+      syncUiDev(true);
+      console.log('介面已還原到 ' + last);
+      json(res, 200, { ok: true, restart });
+      if (restart) setTimeout(restartSelf, 200);
+      return;
     }
     if (p === '/api/limits' && req.method === 'GET') {
       const acc = getAccount(url.searchParams.get('account'));
@@ -429,7 +529,7 @@ const server = http.createServer(async (req, res) => {
         if ('projectId' in body) {
           if (running.has(conv.id)) return json(res, 409, { error: '回覆中不能移動' });
           const pr = body.projectId && findProject(body.projectId);
-          const np = pr && pr.account === conv.account ? pr.id : null;
+          const np = body.projectId === UI_PROJECT ? UI_PROJECT : (pr && pr.account === conv.account ? pr.id : null);
           // 換資料夾後舊的 Claude 工作階段接不上，下一則訊息開新階段
           if (np !== (conv.projectId || null)) { conv.projectId = np; conv.sessionId = null; }
         }

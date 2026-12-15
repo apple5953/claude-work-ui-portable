@@ -56,6 +56,11 @@
   .item.sub { padding-left: 28px; }
   .item .pin { visibility: visible; color: var(--accent); }
   .ctx { font-size: 12px; color: var(--muted); margin-left: 2px; }
+  .uibar { max-width: 820px; margin: 0 auto 6px; padding: 8px 12px; border: 1px solid var(--accent); background: var(--accent-weak); border-radius: 12px; font-size: 13px; display: none; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .uibar span { flex: 1; }
+  .uibar button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; }
+  .uibar button.go { background: var(--accent); color: #fff; border: 0; }
+  .item.proj.ui span::before { content: '🛠 '; }
   .foot { border-top: 1px solid var(--line); padding: 10px 14px; font-size: 12px; color: var(--muted); word-break: break-all; }
 
   /* 主畫面 */
@@ -122,6 +127,7 @@
     </select>
   </header>
   <div id="scroll"><div id="msgs"></div></div>
+  <div class="uibar" id="uibar"><span id="uitext"></span><button class="go" id="uiApply">套用並重新整理</button><button id="uiDiscard">放棄變更</button><button id="uiRevert">還原上一版</button></div>
   <div class="composer">
     <div class="box">
       <textarea id="input" rows="1" placeholder="輸入訊息，Enter 送出，Shift+Enter 換行"></textarea>
@@ -252,6 +258,7 @@
     toBottom(true);
   }
 
+  const UI_PROJ = { id: '__ui__', name: '調整這個介面', workDir: '介面的開發複本（改完按「套用」才會生效）', virtual: true };
   const projOf = (id) => projects.find((x) => x.id === id);
   function rowBtn(label, title, fn, cls) {
     const b = document.createElement('button'); b.textContent = label; b.title = title; if (cls) b.className = cls;
@@ -288,9 +295,9 @@
     listEl.appendChild(d);
   }
   function projRow(pr) {
-    const d = document.createElement('div'); d.className = 'item proj' + (selProject === pr.id ? ' sel' : '');
+    const d = document.createElement('div'); d.className = 'item proj' + (pr.virtual ? ' ui' : '') + (selProject === pr.id ? ' sel' : '');
     const s = document.createElement('span'); s.textContent = pr.name; s.title = pr.workDir; d.appendChild(s);
-    d.append(
+    if (!pr.virtual) d.append(
       rowBtn(pr.pinned ? '★' : '☆', pr.pinned ? '取消釘選' : '釘選', async () => { await api('/api/projects/' + pr.id, { method: 'POST', body: JSON.stringify({ pinned: !pr.pinned }) }); loadList(); }, pr.pinned ? 'pin' : ''),
       rowBtn('改名', '重新命名專案', async () => {
         const t = prompt('專案新名稱', pr.name); if (!t) return;
@@ -335,6 +342,7 @@
       api('/api/conversations?account=' + encodeURIComponent(accountId)).then((r) => r.json()),
     ]);
     projects = pr.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
+    projects.unshift(UI_PROJ);
     if (selProject && !projOf(selProject)) selProject = null;
     listEl.innerHTML = '';
     const pinnedP = projects.filter((x) => x.pinned), pinnedC = cv.filter((c) => c.pinned);
@@ -352,7 +360,7 @@
     const secC = listEl.lastChild; secC.style.cursor = 'pointer'; secC.title = '點這裡：新對話不放進任何專案';
     secC.onclick = () => { if (busy) return; selProject = null; current = null; titleEl.textContent = '新對話'; renderEmpty(); loadList(); };
     cv.filter((c) => !c.projectId || !projOf(c.projectId)).forEach((c) => convRow(c, false));
-    renderFoot();
+    renderFoot(); refreshUiBar();
   }
 
   async function openConv(id) {
@@ -409,6 +417,38 @@
   }
   async function loadUsage() { try { const d = await (await api('/api/limits?account=' + encodeURIComponent(accountId))).json(); renderUsage(d.limits, d.live); } catch {} }
   setInterval(() => { if (!busy) loadUsage(); }, 120000);
+  async function refreshUiBar() {
+    const bar = $('uibar');
+    const inUi = (current && current.projectId === '__ui__') || (!current && selProject === '__ui__');
+    if (!inUi) { bar.style.display = 'none'; return; }
+    try {
+      const st = await (await api('/api/ui/status')).json();
+      $('uitext').textContent = st.changed.length ? 'AI 改了：' + st.changed.join('、') + '。確認沒問題就按套用。' : '跟 AI 說想怎麼改這個介面，它改完會出現「套用」。' + (st.canRevert ? '' : '');
+      $('uiApply').style.display = st.changed.length ? '' : 'none';
+      $('uiDiscard').style.display = st.changed.length ? '' : 'none';
+      $('uiRevert').style.display = st.canRevert ? '' : 'none';
+      bar.style.display = 'flex';
+    } catch { bar.style.display = 'none'; }
+  }
+  async function waitAndReload() {
+    $('uitext').textContent = '套用中，介面重新啟動…';
+    for (let i = 0; i < 40; i++) { await new Promise((r) => setTimeout(r, 500)); try { const r = await fetch('/api/info', { headers: { 'X-Token': TOKEN } }); if (r.ok) break; } catch {} }
+    location.reload();
+  }
+  $('uiApply').onclick = async () => {
+    if (busy) return;
+    try { const r = await (await api('/api/ui/apply', { method: 'POST' })).json(); if (r.restart) await waitAndReload(); else location.reload(); }
+    catch (e) { alert(e.message); }
+  };
+  $('uiDiscard').onclick = async () => {
+    if (!confirm('放棄 AI 這次的修改？')) return;
+    try { await api('/api/ui/discard', { method: 'POST' }); refreshUiBar(); } catch (e) { alert(e.message); }
+  };
+  $('uiRevert').onclick = async () => {
+    if (busy || !confirm('把介面還原到上一次套用之前的樣子？')) return;
+    try { const r = await (await api('/api/ui/revert', { method: 'POST' })).json(); if (r.restart) await waitAndReload(); else location.reload(); }
+    catch (e) { alert(e.message); }
+  };
   function renderFoot() {
     const a = curAccount(); const pr = current ? (current.projectId && projOf(current.projectId)) : (selProject && projOf(selProject));
     $('foot').textContent = a ? '工作資料夾：' + (pr ? pr.workDir : a.workDir) : '';
@@ -458,7 +498,7 @@
     abortCtl = new AbortController();
     try {
       const res = await api('/api/conversations/' + current.id + '/send', {
-        method: 'POST', body: JSON.stringify({ text, mode: modeEl.value }), signal: abortCtl.signal,
+        method: 'POST', body: JSON.stringify({ text, mode: current.projectId === '__ui__' && modeEl.value === 'default' ? 'acceptEdits' : modeEl.value }), signal: abortCtl.signal,
       });
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
       while (true) {
@@ -479,7 +519,7 @@
           else if (ev === 'error') { const d = document.createElement('div'); d.className = 'err'; d.textContent = data.message; extra.appendChild(d); toBottom(); }
           else if (ev === 'notice') { const d = document.createElement('div'); d.className = 'note'; d.textContent = data.message; extra.appendChild(d); toBottom(); }
           else if (ev === 'limit') { if (data.account === accountId) renderUsage(data.limits, true); }
-          else if (ev === 'done') { loadUsage(); current.title = data.title; titleEl.textContent = data.title; }
+          else if (ev === 'done') { loadUsage(); refreshUiBar(); current.title = data.title; titleEl.textContent = data.title; }
         }
       }
     } catch (e) {

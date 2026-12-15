@@ -5,3 +5,6 @@ runtime/node/node.exe
 runtime/node/LICENSE
 runtime/claude/
 *.zip
+
+# 「調整這個介面」的開發複本
+ui-dev/
