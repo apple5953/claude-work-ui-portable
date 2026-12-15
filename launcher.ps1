@@ -12,6 +12,7 @@ $PortableClaude = Join-Path $RuntimeDir 'claude\claude.exe'
 $PortableNode   = Join-Path $RuntimeDir 'node\node.exe'
 $PortableBash   = Join-Path $RuntimeDir 'git\bin\bash.exe'
 $PidFile    = Join-Path $DataDir 'server.pid'
+$DefaultUpdateSource = 'https://raw.githubusercontent.com/apple5953/claude-work-ui-portable/main'
 $ReleaseBase = 'https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases'
 
 function Show-Msg($text, $icon = 'Information') {
@@ -33,6 +34,8 @@ try {
   Show-Msg "讀不到 config.json：$($_.Exception.Message)" 'Error'; exit 1
 }
 $Port = if ($cfg.port) { [int]$cfg.port } else { 8765 }
+# 程式更新來源：網址（https://…）或共用資料夾路徑（\\NAS\…）；config.json 沒寫就用預設
+$UpdateSource = if ($cfg.updateSource) { [string]$cfg.updateSource } else { $DefaultUpdateSource }
 $accs = @($cfg.accounts)
 $workAcc     = @($accs | Where-Object { $_.id -eq 'work' })[0];     if (-not $workAcc)     { $workAcc = $accs[0] }
 $personalAcc = @($accs | Where-Object { $_.id -eq 'personal' })[0]; if (-not $personalAcc -and $accs.Count -gt 1) { $personalAcc = $accs[1] }
@@ -183,6 +186,84 @@ function Update-PortableClaude {
   }
 }
 
+# ---------- 程式更新（只換程式檔，不動 config.json、data、runtime） ----------
+$LocalVersionFile = Join-Path $AppDir 'version.json'
+function Get-LocalVersion {
+  try { return (Get-Content -Raw -Encoding UTF8 $LocalVersionFile | ConvertFrom-Json) } catch { return $null }
+}
+function Get-UpdateText([string]$rel, [int]$timeout = 10) {
+  $src = $UpdateSource.TrimEnd('/', '\')
+  if ($src -match '^https?://') {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $u = "$src/$rel" + '?t=' + [DateTime]::UtcNow.Ticks   # 避免拿到快取
+    $wc = New-Object System.Net.WebClient; $wc.Encoding = [Text.Encoding]::UTF8
+    return $wc.DownloadString($u)
+  }
+  return [IO.File]::ReadAllText((Join-Path $src $rel), [Text.Encoding]::UTF8)
+}
+function Get-UpdateFile([string]$rel, [string]$dest) {
+  $src = $UpdateSource.TrimEnd('/', '\')
+  if ($src -match '^https?://') {
+    $wc = New-Object System.Net.WebClient
+    $enc = (($rel -split '/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
+    $wc.DownloadFile("$src/$enc" + '?t=' + [DateTime]::UtcNow.Ticks, $dest)
+  } else { Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $dest -Force }
+}
+function Get-RemoteVersion {
+  try { return (Get-UpdateText 'version.json' | ConvertFrom-Json) } catch { return $null }
+}
+function Test-NewerVersion($remote, $local) {
+  if (-not $remote -or -not $remote.version) { return $false }
+  if (-not $local -or -not $local.version) { return $true }
+  try { return ([version]$remote.version -gt [version]$local.version) } catch { return $remote.version -ne $local.version }
+}
+# 允許被更新的檔案：只限本資料夾的程式檔，不可含 ..，不可碰設定與資料
+function Test-UpdatablePath([string]$rel) {
+  if ($rel -match '\.\.' -or $rel -match '^[\\/]' -or $rel -match ':') { return $false }
+  if ($rel -match '^(data|runtime|tools)[\\/]' -or $rel -ieq 'config.json' -or $rel -ieq 'version.json') { return $false }
+  return $rel -match '^[\w\-./\u4e00-\u9fff]+$'
+}
+function Update-App {
+  $status.Text = '檢查新版本…'; $form.Refresh()
+  $remote = Get-RemoteVersion
+  if (-not $remote) { $status.Text = ''; Show-Msg "連不到更新來源：`n$UpdateSource" 'Warning'; return }
+  $local = Get-LocalVersion
+  if (-not (Test-NewerVersion $remote $local)) { $status.Text = "已是最新版 v$($remote.version)"; return }
+  $notes = if ($remote.notes) { "`n`n更新內容：`n$($remote.notes)" } else { '' }
+  $ans = [System.Windows.Forms.MessageBox]::Show($form, "有新版 v$($remote.version)（目前 v$($local.version)）。$notes`n`n要現在更新嗎？聊天介面會先停止，你的帳號和對話不會受影響。", 'Claude 啟動器', 'YesNo', 'Question')
+  if ($ans -ne 'Yes') { return }
+  $stage = Join-Path $TmpDir ('update-' + [DateTime]::Now.ToString('yyyyMMddHHmmss'))
+  New-Item -ItemType Directory -Path $stage -Force | Out-Null
+  $changed = @()
+  try {
+    foreach ($prop in $remote.files.PSObject.Properties) {
+      $rel = $prop.Name; $want = [string]$prop.Value
+      if (-not (Test-UpdatablePath $rel)) { throw "更新清單裡有不允許的檔案：$rel" }
+      $target = Join-Path $AppDir ($rel -replace '/', '\')
+      if ((Test-Path -LiteralPath $target) -and ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -ieq $want)) { continue }
+      $status.Text = "下載 $rel …"; $form.Refresh()
+      $tmp = Join-Path $stage ($rel -replace '[\\/]', '__')
+      Get-UpdateFile $rel $tmp
+      if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tmp).Hash -ine $want) { throw "$rel 核對不符，可能還在上傳中，請稍後再試。" }
+      $changed += ,@($rel, $tmp, $target)
+    }
+    Stop-Chat $true
+    foreach ($c in $changed) {
+      $dir = Split-Path $c[2]; if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+      Copy-Item -LiteralPath $c[1] -Destination $c[2] -Force
+    }
+    ($remote | ConvertTo-Json -Depth 5) | Set-Content -Encoding UTF8 $LocalVersionFile
+  } catch {
+    $status.Text = ''; Show-Msg "更新失敗，原本的程式沒有被改動：`n$($_.Exception.Message)" 'Error'; return
+  } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+  $status.Text = "已更新到 v$($remote.version)"
+  if ($changed | Where-Object { $_[0] -ieq 'launcher.ps1' }) {
+    Show-Msg "已更新到 v$($remote.version)。啟動器會自動重新開啟。"
+    Start-Process powershell -ArgumentList @('-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $AppDir 'launcher.ps1')`"") -WindowStyle Hidden
+    $form.Close()
+  } else { Show-Msg "已更新到 v$($remote.version)。再按「開啟 AI 聊天介面」就是新版。" }
+}
+
 # ---------- 桌面捷徑 ----------
 function New-DesktopShortcut {
   $desktop = [Environment]::GetFolderPath('Desktop')
@@ -199,7 +280,7 @@ function New-DesktopShortcut {
 # ---------- 視窗 ----------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Claude 啟動器（綠色版）'
-$form.Size = New-Object System.Drawing.Size(440, 700)
+$form.Size = New-Object System.Drawing.Size(440, 750)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
@@ -253,6 +334,7 @@ if ($Personal) {
 }
 $y += 6
 Add-Label '維護' $true | Out-Null
+Add-Button '檢查／更新本程式' { Update-App }
 Add-Button '下載／更新 Claude Code（放在本資料夾）' { Update-PortableClaude }
 $status = Add-Label '' $false $gray
 $status.Size = New-Object System.Drawing.Size(390, 40)
@@ -266,7 +348,13 @@ $form.Controls.Add($link)
 
 $form.Add_Shown({
   $form.Activate()
+  $lv = Get-LocalVersion
+  $form.Text = 'Claude 啟動器（綠色版' + $(if ($lv) { ' v' + $lv.version } else { '' }) + '）'
   if (-not (Get-ClaudeExe)) { $status.Text = '第一次使用：請先按「下載／更新 Claude Code」。' }
   elseif ((Get-ClaudeExe) -ne $PortableClaude) { $status.Text = '目前使用電腦上已安裝的 Claude Code。' }
+  # 開啟時順便看有沒有新版（連不到就安靜略過）
+  $form.Refresh()
+  $rv = Get-RemoteVersion
+  if (Test-NewerVersion $rv $lv) { $status.Text = "有新版 v$($rv.version)，請按「檢查／更新本程式」。" }
 })
 [void]$form.ShowDialog()
