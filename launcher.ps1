@@ -280,7 +280,7 @@ function New-DesktopShortcut {
 # ---------- 視窗 ----------
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Claude 啟動器（綠色版）'
-$form.Size = New-Object System.Drawing.Size(440, 750)
+$form.Size = New-Object System.Drawing.Size(440, 800)
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedSingle'
 $form.MaximizeBox = $false
@@ -314,6 +314,12 @@ function Add-Button($text, $action, $primary = $false) {
 
 $gray = [System.Drawing.Color]::FromArgb(107, 106, 102)
 Add-Button '開啟 AI 聊天介面（可切換公司／個人）' { Start-Chat } $true
+Add-Button '重新啟動聊天介面' {
+  $status.Text = '重新啟動中…'; $form.Refresh()
+  Stop-Chat $true
+  for ($i = 0; $i -lt 20 -and (Test-Server); $i++) { Start-Sleep -Milliseconds 250 }
+  Start-Chat
+}
 Add-Button '停止聊天介面' { Stop-Chat }
 $y += 4
 Add-Label "$($Work.Name)帳號" $true | Out-Null
