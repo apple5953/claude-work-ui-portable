@@ -45,7 +45,8 @@ function Get-AccInfo($acc) {
   if (-not $acc) { return $null }
   $wd = if ($acc.workDir) { Resolve-AppPath $acc.workDir } else { Resolve-AppPath ("data\workspace\" + $acc.id) }
   $cd = if ($acc.configDir) { Resolve-AppPath $acc.configDir } else { '' }
-  return @{ Name = $acc.name; WorkDir = $wd; ConfigDir = $cd }
+  $mc = if ($acc.mcpConfig) { Resolve-AppPath $acc.mcpConfig } else { '' }
+  return @{ Name = $acc.name; WorkDir = $wd; ConfigDir = $cd; Restricted = ($acc.restricted -eq $true); McpConfig = $mc }
 }
 $Work = Get-AccInfo $workAcc
 $Personal = Get-AccInfo $personalAcc
@@ -88,7 +89,12 @@ function Open-ClaudeTerminal($info, [string]$title) {
   $exe = (Get-ClaudeExe) -replace "'", "''"
   $saved = @{ CFG = $env:CLAUDE_CONFIG_DIR; TEMP = $env:TEMP; TMP = $env:TMP; PATH = $env:PATH; AU = $env:DISABLE_AUTOUPDATER; GB = $env:CLAUDE_CODE_GIT_BASH_PATH }
   Set-ClaudeEnv $info
-  $cmd = "`$Host.UI.RawUI.WindowTitle = '$title'; & '$exe'"
+  # 和聊天介面一樣的帳號限制：受限模式、只載入指定的 MCP 連接
+  $extra = ''
+  if ($info.Restricted) { $extra += ' --restricted' }
+  if ($info.McpConfig -and (Test-Path -LiteralPath $info.McpConfig)) { $extra += " --mcp-config '" + ($info.McpConfig -replace "'", "''") + "' --strict-mcp-config" }
+  elseif ($info.Restricted) { $extra += ' --strict-mcp-config' }
+  $cmd = "`$Host.UI.RawUI.WindowTitle = '$title'; & '$exe'$extra"
   Start-Process powershell -WorkingDirectory $info.WorkDir -ArgumentList @('-NoProfile', '-NoExit', '-Command', $cmd)
   # 還原，避免影響之後開的視窗
   $env:CLAUDE_CONFIG_DIR = $saved.CFG; $env:TEMP = $saved.TEMP; $env:TMP = $saved.TMP; $env:PATH = $saved.PATH

@@ -13,6 +13,11 @@
 - `使用說明.md` 是給同事的，只寫操作步驟，不寫內部架構。
 - launcher.ps1 要存成 UTF-8（含 BOM），.bat 只用英文並用 CRLF。
 
+## 帳號設定（config.json，更新不會覆蓋）
+- `restricted: true`：該帳號用 Claude Code 的 --restricted（不能跑指令、不能上網抓頁、檔案只限工作資料夾、不能完全權限）。
+- `mcpConfig: "<檔案>"`：該帳號只載入這個檔案裡的 MCP 連接（--strict-mcp-config），聊天模式會自動允許這些 MCP 工具。
+- 這個儲存庫是公開的：任何特定系統的網址、連接碼、路徑只能放在使用者自己的 config.json / mcp.json，不可寫進程式。
+
 ## 發版流程
 1. 改完先自我檢查：`node --check server.js`；PowerShell 語法用 `[System.Management.Automation.Language.Parser]::ParseFile` 檢查 launcher.ps1。
 2. 跑 `powershell -ExecutionPolicy Bypass -File tools\make_version.ps1 <新版號> "<這版改了什麼>"`（版號只能變大，例如 1.1.0 → 1.2.0）。

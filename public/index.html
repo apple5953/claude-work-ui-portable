@@ -394,7 +394,10 @@
     const idx = accounts.findIndex((a) => a.id === accountId);
     document.body.className = idx > 0 ? 'acc-' + Math.min(idx, 1) : '';
     const a = curAccount();
-    $('accLabel').textContent = a ? '目前帳號：' + a.name : '';
+    $('accLabel').textContent = a ? '目前帳號：' + a.name + (a.restricted ? '（受限' + (a.mcp && a.mcp.length ? '，可用 ' + a.mcp.join('、') : '') + '）' : (a.mcp && a.mcp.length ? '（MCP：' + a.mcp.join('、') + '）' : '')) : '';
+    // 受限帳號：不能選完全權限
+    const bp = modeEl.querySelector('option[value="bypassPermissions"]');
+    if (bp) { bp.hidden = bp.disabled = !!(a && a.restricted); if (a && a.restricted && modeEl.value === 'bypassPermissions') modeEl.value = 'acceptEdits'; }
     renderFoot();
   }
   const LIMIT_NAMES = { five_hour: '5 小時額度', seven_day: '每週額度', seven_day_opus: '每週（Opus）', seven_day_sonnet: '每週（Sonnet）', overage: '超額' };

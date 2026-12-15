@@ -49,6 +49,10 @@ const ACCOUNTS = rawAccounts.map((a, i) => ({
   // 相對路徑一律以本資料夾為基準（綠色版：資料跟著資料夾走，不寫 C 槽）
   workDir: path.resolve(APP_DIR, expandEnv(a.workDir || path.join('data', 'workspace', String(a.id || i)))),
   configDir: a.configDir ? path.resolve(APP_DIR, expandEnv(a.configDir)) : '',
+  // restricted：不能跑指令、不能上網抓頁、檔案只限工作資料夾、不能用完全權限（例：公司帳號只准透過 MCP 碰別的系統）
+  restricted: a.restricted === true,
+  // mcpConfig：這個帳號只載入這個檔案裡的 MCP 連接（其他地方設定的一律不載入）
+  mcpConfig: a.mcpConfig ? path.resolve(APP_DIR, expandEnv(a.mcpConfig)) : '',
 }));
 const CONFIG = {
   port: Number(rawConfig.port) || 8765,
@@ -181,6 +185,22 @@ function restartSelf() {
   setTimeout(shutdown, 300);
 }
 
+// 帳號層級的限制與 MCP 設定（聊天與終端機共用）
+function mcpServerNames(file) {
+  try { return Object.keys(JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).mcpServers || {}).filter((n) => /^[\w-]+$/.test(n)); } catch { return []; }
+}
+function accountArgs(acc) {
+  const a = [];
+  if (acc.restricted) a.push('--restricted');
+  if (acc.mcpConfig && fs.existsSync(acc.mcpConfig)) {
+    a.push('--mcp-config', acc.mcpConfig, '--strict-mcp-config');
+    // 聊天模式沒辦法跳出「允許嗎？」，所以設定檔裡列的 MCP 連接直接允許
+    const names = mcpServerNames(acc.mcpConfig);
+    if (names.length) a.push('--allowedTools', names.map((n) => 'mcp__' + n).join(','));
+  } else if (acc.restricted) a.push('--strict-mcp-config');
+  return a;
+}
+
 function convWorkDir(conv) {
   if (conv.projectId === UI_PROJECT) { syncUiDev(false); return UI_DEV_DIR; }
   const pr = conv.projectId && findProject(conv.projectId);
@@ -257,7 +277,10 @@ const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissi
 
 function runClaude(conv, prompt, mode, send, done) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+  const acc0 = getAccount(conv.account);
+  if (acc0.restricted && mode === 'bypassPermissions') mode = 'acceptEdits'; // 受限帳號不給完全權限
   if (MODES.has(mode) && mode !== 'default') args.push('--permission-mode', mode);
+  args.push(...accountArgs(acc0));
   if (conv.sessionId && SESSION_RE.test(conv.sessionId)) args.push('--resume', conv.sessionId);
 
   // 使用者訊息只透過 stdin 傳入，不放進命令列，避免引號或特殊字元出問題
@@ -415,7 +438,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (p === '/api/info' && req.method === 'GET') {
-      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir })) });
+      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir, restricted: a.restricted, mcp: a.mcpConfig ? mcpServerNames(a.mcpConfig) : [] })) });
     }
     if (p === '/api/conversations' && req.method === 'GET') {
       const acc = url.searchParams.get('account');
@@ -595,7 +618,7 @@ server.on('listening', () => {
   fs.writeFileSync(PID_FILE, String(process.pid));
   console.log('Claude Code：' + CONFIG.claudeCommand + (USE_PORTABLE_CLAUDE ? '（可攜版）' : '（系統安裝）'));
   console.log('AI 聊天介面已啟動：http://127.0.0.1:' + CONFIG.port + '/（連線金鑰在 data\\token.txt，不寫進紀錄檔）');
-  for (const a of ACCOUNTS) console.log('［' + a.name + '］工作資料夾：' + a.workDir + '　設定：' + (a.configDir || '預設（不更動）'));
+  for (const a of ACCOUNTS) console.log('［' + a.name + '］工作資料夾：' + a.workDir + '　設定：' + (a.configDir || '預設（不更動）') + (a.restricted ? '　受限模式' : '') + (a.mcpConfig ? '　MCP：' + (mcpServerNames(a.mcpConfig).join('、') || '（設定檔不存在或沒有連接）') : ''));
   console.log('要停止請在啟動器按「停止聊天介面」。');
 });
 server.listen(PORT_CANDIDATES[0], '127.0.0.1');
