@@ -51,6 +51,7 @@ const ACCOUNTS = rawAccounts.map((a, i) => ({
   configDir: a.configDir ? path.resolve(APP_DIR, expandEnv(a.configDir)) : '',
   // restricted：不能跑指令、不能上網抓頁、檔案只限工作資料夾、不能用完全權限（例：公司帳號只准透過 MCP 碰別的系統）
   restricted: a.restricted === true,
+  webSearch: a.webSearch === true,
   // mcpConfig：這個帳號只載入這個檔案裡的 MCP 連接（其他地方設定的一律不載入）
   mcpConfig: a.mcpConfig ? path.resolve(APP_DIR, expandEnv(a.mcpConfig)) : '',
 }));
@@ -286,13 +287,17 @@ function mcpServerNames(file) {
 }
 function accountArgs(acc) {
   const a = [];
+  const allow = [];
   if (acc.restricted) a.push('--restricted');
   if (acc.mcpConfig && fs.existsSync(acc.mcpConfig)) {
     a.push('--mcp-config', acc.mcpConfig, '--strict-mcp-config');
     // 聊天模式沒辦法跳出「允許嗎？」，所以設定檔裡列的 MCP 連接直接允許
     const names = mcpServerNames(acc.mcpConfig);
-    if (names.length) a.push('--allowedTools', names.map((n) => 'mcp__' + n).join(','));
+    allow.push(...names.map((n) => 'mcp__' + n));
   } else if (acc.restricted) a.push('--strict-mcp-config');
+  // 聊天模式沒辦法跳出「允許嗎？」，網路搜尋要事先允許；只開搜尋，不開讀網頁（WebFetch）
+  if (acc.webSearch) allow.push('WebSearch');
+  if (allow.length) a.push('--allowedTools', allow.join(','));
   return a;
 }
 
