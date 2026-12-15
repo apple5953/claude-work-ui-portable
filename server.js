@@ -707,10 +707,20 @@ const server = http.createServer(async (req, res) => {
           send('done', { title: conv.title });
           res.end();
         };
-        const runHere = () => runClaude(conv, text, body.mode, sendWrap, (err, answer) => {
-          delete usageCache[conv.account]; // 回覆完重新查用量
-          finishMsg(answer);
-        });
+        // 公司 AI 回來的答案，個人 AI 的工作階段並不知道：下一次由個人回答時，把它們一併帶進去
+        const runHere = () => {
+          let prompt = text;
+          const carry = Array.isArray(conv.carry) ? conv.carry : [];
+          if (carry.length) {
+            prompt = '（背景：以下是先前交給另一個助理處理的公開題目與它的回覆，供你參考）\n' +
+              carry.map((c) => '## 題目：' + c.task + '\n' + c.answer).join('\n\n').slice(-12000) + '\n\n（以下是使用者這次的訊息）\n' + text;
+          }
+          runClaude(conv, prompt, body.mode, sendWrap, (err, answer) => {
+            delete usageCache[conv.account]; // 回覆完重新查用量
+            if (answer && carry.length) conv.carry = [];
+            finishMsg(answer);
+          });
+        };
         // 自動分派只在 to 帳號（個人）發出、且不是「調整介面」專案時才做
         if (!(body.autoRoute && ROUTER && conv.account === EXCHANGE.to && conv.projectId !== UI_PROJECT)) { runHere(); return; }
         running.set(conv.id, null); // 判斷期間先佔住，避免重複送出
@@ -726,6 +736,7 @@ const server = http.createServer(async (req, res) => {
           delete usageCache[EXCHANGE.from];
           let file = null;
           if (answer) { try { file = saveInbox('自動分派_' + dec.task.slice(0, 20), '# 題目\n' + dec.task + '\n\n# 公司 AI 的回覆\n' + answer); } catch {} }
+          if (answer) { conv.carry = (Array.isArray(conv.carry) ? conv.carry : []).concat({ task: dec.task, answer: answer.slice(0, 6000) }).slice(-3); }
           finishMsg(answer, { routedTo: EXCHANGE.from, routedTask: dec.task, inboxFile: file });
         });
         return;
