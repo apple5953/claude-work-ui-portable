@@ -1,0 +1,19 @@
+# 給 AI 的開發規則（claude-work-ui-portable）
+
+這是 Windows 綠色免安裝的 Claude 雙帳號啟動器＋本機聊天介面。同事靠啟動器的「檢查／更新本程式」從本儲存庫 main 分支更新。
+
+## 一定要遵守
+- 只在「開發用的複本」修改，**不要改正在使用中的那一份**（那份的 data\ 裡有登入憑證）。
+- 絕不讀取、複製、提交 `data/`、`.credentials.json`、對話紀錄；不提交 `runtime/` 的 exe。
+- 不寫 C 槽、不寫死路徑；新資料一律放 `data\` 底下，路徑相對本資料夾。
+- 背景程式一律隱藏視窗，不可跳黑色視窗。
+- 伺服器只能綁 127.0.0.1，保留 Host 檢查與 token。
+- 只會被更新的檔案：Launcher.bat、Start-Chat.bat、launcher.ps1、server.js、public/index.html、使用說明.md。新增要被更新的檔案時，要同時加進 tools/make_version.ps1 與 tools/make_version.py 的清單。
+- `使用說明.md` 是給同事的，只寫操作步驟，不寫內部架構。
+- launcher.ps1 要存成 UTF-8（含 BOM），.bat 只用英文並用 CRLF。
+
+## 發版流程
+1. 改完先自我檢查：`node --check server.js`；PowerShell 語法用 `[System.Management.Automation.Language.Parser]::ParseFile` 檢查 launcher.ps1。
+2. 跑 `powershell -ExecutionPolicy Bypass -File tools\make_version.ps1 <新版號> "<這版改了什麼>"`（版號只能變大，例如 1.1.0 → 1.2.0）。
+3. `git add -A`、`git commit`、`git push origin main`。
+4. push 前先給負責人看改了什麼，同意後才 push（push 後同事就會收到更新）。
