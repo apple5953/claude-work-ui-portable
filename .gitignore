@@ -1,0 +1,7 @@
+# 個人資料：登入憑證、對話紀錄、紀錄檔（絕不可上傳）
+data/
+# 執行檔太大，不放版本庫（node.exe 用 tools/fetch-node 取得，claude.exe 由啟動器下載）
+runtime/node/node.exe
+runtime/node/LICENSE
+runtime/claude/
+*.zip

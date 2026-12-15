@@ -1,0 +1,17 @@
+{
+  "port": 8765,
+  "accounts": [
+    {
+      "id": "work",
+      "name": "公司",
+      "workDir": "data\\workspace\\work",
+      "configDir": "data\\accounts\\work"
+    },
+    {
+      "id": "personal",
+      "name": "個人",
+      "workDir": "data\\workspace\\personal",
+      "configDir": "data\\accounts\\personal"
+    }
+  ]
+}

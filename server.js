@@ -1,0 +1,509 @@
+// AI 聊天介面：本機伺服器（可切換公司 / 個人帳號）—— 綠色免安裝版
+// 只在本機 (127.0.0.1) 提供服務，背後呼叫官方 Claude Code CLI。
+// 綠色版：設定、登入資料、工作資料夾、對話紀錄、暫存、紀錄檔都放在本資料夾的 data\ 底下，
+// config.json 的相對路徑以本資料夾為基準；優先使用 runtime\ 裡的可攜版 Node / Claude Code。
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+
+const IS_WIN = process.platform === 'win32';
+const APP_DIR = __dirname;
+const DATA_DIR = path.join(APP_DIR, 'data');
+const PUBLIC_DIR = path.join(APP_DIR, 'public');
+const CONV_FILE = path.join(DATA_DIR, 'conversations.json');
+const TOKEN_FILE = path.join(DATA_DIR, 'token.txt');
+const PID_FILE = path.join(DATA_DIR, 'server.pid');
+const LOG_DIR = path.join(DATA_DIR, 'logs');
+const TMP_DIR = path.join(DATA_DIR, 'tmp');
+const RUNTIME_DIR = path.join(APP_DIR, 'runtime');
+const PORTABLE_CLAUDE = path.join(RUNTIME_DIR, 'claude', IS_WIN ? 'claude.exe' : 'claude');
+const PORTABLE_GIT_BASH = path.join(RUNTIME_DIR, 'git', 'bin', 'bash.exe');
+
+// ---------- 設定 ----------
+function expandEnv(p) {
+  return String(p)
+    .replace(/%([^%]+)%/g, (m, name) => process.env[name] ?? m)
+    .replace(/^~(?=$|[\\/])/, process.env.USERPROFILE || process.env.HOME || '~');
+}
+function earlyFail(msg) {
+  // 背景執行看不到視窗：啟動前的錯誤也寫進紀錄檔
+  try { fs.mkdirSync(path.join(DATA_DIR, 'logs'), { recursive: true }); fs.appendFileSync(path.join(DATA_DIR, 'logs', 'server.log'), new Date().toISOString() + ' ' + msg + '\n'); } catch {}
+  console.error(msg); process.exit(1);
+}
+let rawConfig;
+try { rawConfig = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'config.json'), 'utf8').replace(/^\uFEFF/, '')); }
+catch (e) { earlyFail('config.json 格式錯誤（常見原因：少了逗號、多了逗號、路徑的 \\ 沒寫成兩個）：' + e.message); }
+// 帳號清單；configDir 留空代表使用預設（個人）設定，不設定 CLAUDE_CONFIG_DIR
+let rawAccounts = rawConfig.accounts;
+if (!Array.isArray(rawAccounts) || !rawAccounts.length) {
+  // 相容舊版設定檔（只有 workDir / configDir）
+  rawAccounts = [{ id: 'work', name: '公司', workDir: rawConfig.workDir, configDir: rawConfig.configDir }];
+}
+const ACCOUNTS = rawAccounts.map((a, i) => ({
+  id: String(a.id || 'acc' + i).replace(/[^\w-]/g, ''),
+  name: String(a.name || a.id || '帳號' + (i + 1)),
+  // 相對路徑一律以本資料夾為基準（綠色版：資料跟著資料夾走，不寫 C 槽）
+  workDir: path.resolve(APP_DIR, expandEnv(a.workDir || path.join('data', 'workspace', String(a.id || i)))),
+  configDir: a.configDir ? path.resolve(APP_DIR, expandEnv(a.configDir)) : '',
+}));
+const CONFIG = {
+  port: Number(rawConfig.port) || 8765,
+  claudeCommand: rawConfig.claudeCommand || (fs.existsSync(PORTABLE_CLAUDE) ? PORTABLE_CLAUDE : 'claude'),
+};
+const USE_PORTABLE_CLAUDE = path.resolve(APP_DIR, CONFIG.claudeCommand) === PORTABLE_CLAUDE;
+const getAccount = (id) => ACCOUNTS.find((a) => a.id === id) || ACCOUNTS[0];
+for (const d of [DATA_DIR, LOG_DIR, TMP_DIR]) fs.mkdirSync(d, { recursive: true });
+
+// ---------- 紀錄檔（背景執行沒有視窗，訊息寫到 data\logs\server.log） ----------
+const logStream = fs.createWriteStream(path.join(LOG_DIR, 'server.log'), { flags: 'a' });
+for (const lvl of ['log', 'error']) {
+  const orig = console[lvl].bind(console);
+  console[lvl] = (...a) => {
+    const line = new Date().toISOString() + ' ' + a.map((x) => (x instanceof Error ? x.stack : String(x))).join(' ');
+    try { logStream.write(line + '\n'); } catch {}
+    orig(...a);
+  };
+}
+process.on('uncaughtException', (e) => { console.error('uncaught', e); });
+
+// 給 Claude Code 的環境：登入資料、暫存都導到本資料夾
+function claudeEnv(acc) {
+  const env = { ...process.env };
+  if (acc.configDir) env.CLAUDE_CONFIG_DIR = acc.configDir;
+  else delete env.CLAUDE_CONFIG_DIR; // configDir 留空＝使用電腦原本的預設設定（會在 C 槽）
+  env.TEMP = TMP_DIR; env.TMP = TMP_DIR; env.TMPDIR = TMP_DIR;
+  if (USE_PORTABLE_CLAUDE) env.DISABLE_AUTOUPDATER = '1'; // 可攜版由啟動器更新，避免自動更新裝到 C 槽
+  if (fs.existsSync(PORTABLE_GIT_BASH)) env.CLAUDE_CODE_GIT_BASH_PATH = PORTABLE_GIT_BASH;
+  const extra = [path.join(RUNTIME_DIR, 'claude'), path.join(RUNTIME_DIR, 'node')].filter((d) => fs.existsSync(d));
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  env[key] = extra.concat(env[key] ? [env[key]] : []).join(path.delimiter);
+  return env;
+}
+for (const a of ACCOUNTS) {
+  fs.mkdirSync(a.workDir, { recursive: true });
+  if (a.configDir) fs.mkdirSync(a.configDir, { recursive: true });
+}
+
+// 每次啟動產生一組隨機 token，避免其他網頁偷偷呼叫本機 API
+const TOKEN = crypto.randomBytes(24).toString('hex');
+fs.writeFileSync(TOKEN_FILE, TOKEN);
+
+// ---------- 對話儲存 ----------
+let conversations = [];
+try { conversations = JSON.parse(fs.readFileSync(CONV_FILE, 'utf8')); } catch { conversations = []; }
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const tmp = CONV_FILE + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(conversations, null, 1));
+    fs.renameSync(tmp, CONV_FILE);
+  }, 200);
+}
+const findConv = (id) => conversations.find((c) => c.id === id);
+const summary = (c) => ({ id: c.id, title: c.title, updated: c.updated, account: c.account, projectId: c.projectId || null, pinned: !!c.pinned });
+
+// ---------- 專案（每個專案＝一個工作資料夾＋底下的對話） ----------
+const PROJ_FILE = path.join(DATA_DIR, 'projects.json');
+let projects = [];
+try { projects = JSON.parse(fs.readFileSync(PROJ_FILE, 'utf8')); } catch { projects = []; }
+function saveProjects() { const tmp = PROJ_FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(projects, null, 1)); fs.renameSync(tmp, PROJ_FILE); }
+const findProject = (id) => projects.find((x) => x.id === id);
+const safeName = (n) => String(n || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 60) || '專案';
+function projectDir(acc, name, workDir) {
+  const w = String(workDir || '').trim();
+  if (w) {
+    const full = path.resolve(APP_DIR, expandEnv(w));
+    if (!path.isAbsolute(w) && !w.startsWith('%') && !w.startsWith('~')) return path.join(acc.workDir, safeName(w));
+    return full;
+  }
+  return path.join(acc.workDir, safeName(name));
+}
+// 對話實際工作的資料夾：有專案用專案資料夾，否則用帳號工作資料夾
+function convWorkDir(conv) {
+  const pr = conv.projectId && findProject(conv.projectId);
+  return pr ? pr.workDir : getAccount(conv.account).workDir;
+}
+// 舊資料沒有帳號欄位，視為第一個帳號
+for (const c of conversations) if (!c.account) c.account = ACCOUNTS[0].id;
+
+// ---------- 執行中的工作 ----------
+const running = new Map(); // convId -> child process
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (IS_WIN) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => {});
+  else child.kill('SIGTERM');
+}
+
+// 各帳號最近一次收到的方案用量狀態（Claude Code 回覆時附帶的 rate_limit_event）
+const LIMITS_FILE = path.join(DATA_DIR, 'limits.json');
+let limits = {};
+try { limits = JSON.parse(fs.readFileSync(LIMITS_FILE, 'utf8')); } catch { limits = {}; }
+function recordLimit(accId, info) {
+  if (!info || typeof info !== 'object') return null;
+  const type = String(info.rateLimitType || info.rate_limit_type || 'unknown').replace(/[^\w-]/g, '');
+  const pctRaw = info.utilization ?? info.usedPercentage ?? info.used_percentage;
+  let pct = typeof pctRaw === 'number' ? (pctRaw <= 1 ? pctRaw * 100 : pctRaw) : null;
+  const resets = Number(info.resetsAt ?? info.resets_at) || null;
+  const item = { type, status: String(info.status || ''), pct: pct === null ? null : Math.round(pct), resetsAt: resets ? (resets < 1e12 ? resets * 1000 : resets) : null, at: Date.now() };
+  (limits[accId] = limits[accId] || {})[type] = item;
+  try { fs.writeFileSync(LIMITS_FILE, JSON.stringify(limits)); } catch {}
+  return item;
+}
+// 向官方查完整用量（5 小時＋每週），和 Claude Code 的 /usage 同一個來源。
+// 只讀該帳號的登入權杖、只送到 api.anthropic.com；權杖過期時不自行更新，等下次 AI 回覆時 Claude Code 會自己更新。
+const usageCache = {};
+function readAccessToken(acc) {
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  const file = path.join(acc.configDir || path.join(home, '.claude'), '.credentials.json');
+  try {
+    const o = JSON.parse(fs.readFileSync(file, 'utf8')).claudeAiOauth || {};
+    if (!o.accessToken) return null;
+    if (o.expiresAt && Number(o.expiresAt) < Date.now()) return null;
+    return o.accessToken;
+  } catch { return null; }
+}
+async function fetchUsage(acc) {
+  const c = usageCache[acc.id];
+  if (c && Date.now() - c.at < 60000) return true;
+  const token = readAccessToken(acc);
+  if (!token) return false;
+  try {
+    const r = await fetch('https://api.anthropic.com/api/oauth/usage', {
+      headers: { Authorization: 'Bearer ' + token, 'anthropic-beta': 'oauth-2025-04-20', 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) { console.log('用量查詢失敗 ' + acc.id + '：HTTP ' + r.status); return false; }
+    const d = await r.json();
+    for (const [k, v] of Object.entries(d || {})) {
+      if (!v || typeof v !== 'object' || typeof v.utilization !== 'number' || !/^(five_hour|seven_day)/.test(k)) continue;
+      const prev = (limits[acc.id] || {})[k] || {};
+      (limits[acc.id] = limits[acc.id] || {})[k] = {
+        type: k, status: prev.status || 'allowed', pct: Math.round(v.utilization), // 官方回的是百分比 0～100
+        resetsAt: v.resets_at ? Date.parse(v.resets_at) || null : null, at: Date.now(), live: true,
+      };
+    }
+    try { fs.writeFileSync(LIMITS_FILE, JSON.stringify(limits)); } catch {}
+    usageCache[acc.id] = { at: Date.now() };
+    return true;
+  } catch (e) { console.log('用量查詢失敗 ' + acc.id + '：' + e.message); return false; }
+}
+const SESSION_RE = /^[0-9a-f-]{36}$/i;
+const MODES = new Set(['default', 'acceptEdits', 'plan']);
+
+function runClaude(conv, prompt, mode, send, done) {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+  if (MODES.has(mode) && mode !== 'default') args.push('--permission-mode', mode);
+  if (conv.sessionId && SESSION_RE.test(conv.sessionId)) args.push('--resume', conv.sessionId);
+
+  // 使用者訊息只透過 stdin 傳入，不放進命令列，避免引號或特殊字元出問題
+  const acc = getAccount(conv.account);
+  const env = claudeEnv(acc);
+  const cwd = convWorkDir(conv);
+  try { fs.mkdirSync(cwd, { recursive: true }); } catch {}
+  const child = spawn(CONFIG.claudeCommand, args, {
+    cwd,
+    env,
+    // 可攜版是 claude.exe，直接執行；用系統安裝的 claude 時可能是 claude.cmd，才需要透過 cmd
+    shell: IS_WIN && !/\.exe$/i.test(CONFIG.claudeCommand),
+    windowsHide: true,
+  });
+  running.set(conv.id, child);
+  child.stdin.end(prompt);
+
+  let buf = '';
+  let stderr = '';
+  let assistantText = '';
+  let finished = false;
+
+  const finish = (err) => {
+    if (finished) return;
+    finished = true;
+    running.delete(conv.id);
+    done(err, assistantText);
+  };
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buf += chunk;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      let ev;
+      try { ev = JSON.parse(line); } catch { continue; }
+      handleEvent(ev);
+    }
+  });
+
+  function handleEvent(ev) {
+    if (ev.session_id && SESSION_RE.test(ev.session_id)) conv.sessionId = ev.session_id;
+
+    if (ev.type === 'rate_limit_event') {
+      const item = recordLimit(acc.id, ev.rate_limit_info || ev);
+      if (item) send('limit', { account: acc.id, limits: limits[acc.id] });
+      return;
+    }
+    if (ev.type === 'stream_event') {
+      const e = ev.event || {};
+      if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') {
+        send('delta', { text: e.delta.text });
+      } else if (e.type === 'message_start') {
+        send('turn', {});
+      }
+    } else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
+      const texts = [];
+      const tools = [];
+      for (const block of ev.message.content) {
+        if (block.type === 'text') texts.push(block.text);
+        else if (block.type === 'tool_use') tools.push({ name: block.name, input: describeTool(block) });
+      }
+      // 先送文字再送工具：畫面才不會把同一段文字重複顯示
+      if (texts.length) {
+        const t = texts.join('');
+        assistantText += (assistantText ? '\n\n' : '') + t;
+        send('text', { text: t }); // 完整段落，用來校正串流內容
+      }
+      for (const t of tools) send('tool', t);
+    } else if (ev.type === 'result') {
+      if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) {
+        send('error', { message: friendlyError(ev.result || ev.subtype || '', acc) });
+      }
+      if (Array.isArray(ev.permission_denials) && ev.permission_denials.length) {
+        send('notice', { message: '有 ' + ev.permission_denials.length + ' 個動作因權限被擋下（例如修改檔案或執行指令）。需要的話，把上方的模式切到「可編輯檔案」再試一次。' });
+      }
+    }
+  }
+
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.on('error', (err) => {
+    send('error', { message: err.code === 'ENOENT'
+      ? '找不到 claude 指令。請先安裝 Claude Code，並確認在終端機能執行 claude。'
+      : '無法啟動 Claude Code：' + err.message });
+    finish(err);
+  });
+  child.on('close', (code) => {
+    if (code && !assistantText) {
+      const msg = stderr.trim();
+      send('error', { message: friendlyError(msg || ('Claude Code 結束代碼 ' + code), acc) });
+    }
+    finish(null);
+  });
+  return child;
+}
+
+function describeTool(block) {
+  const i = block.input || {};
+  const v = i.file_path || i.path || i.command || i.pattern || i.url || i.query || i.description || '';
+  return String(v).slice(0, 200);
+}
+
+function friendlyError(msg, acc) {
+  const s = String(msg);
+  if (/log ?in|auth|credential|api key|401|unauthorized/i.test(s)) {
+    const n = acc ? acc.name : '';
+    return n + '帳號尚未登入或登入已過期。請在啟動器開啟「' + n + '」的 Claude Code 終端機，輸入 /login 完成登入後再試。\n\n（原始訊息：' + s.slice(0, 300) + '）';
+  }
+  return s.slice(0, 1000);
+}
+
+// ---------- HTTP ----------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+
+function json(res, status, obj) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', (c) => { size += c.length; if (size > 2e6) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { reject(e); } });
+    req.on('error', reject);
+  });
+}
+
+let ALLOWED_HOSTS = new Set(); // 實際使用的連接埠確定後才填入
+
+const server = http.createServer(async (req, res) => {
+  // 防止 DNS rebinding：只接受本機的 Host
+  if (!ALLOWED_HOSTS.has(String(req.headers.host || '').toLowerCase())) { res.writeHead(403); return res.end('forbidden'); }
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const p = url.pathname;
+
+  if (p === '/health') return json(res, 200, { ok: true });
+
+  if (!p.startsWith('/api/')) {
+    const file = p === '/' ? 'index.html' : p.slice(1);
+    const full = path.join(PUBLIC_DIR, path.normalize(file));
+    if (!full.startsWith(PUBLIC_DIR + path.sep)) { res.writeHead(404); return res.end(); }
+    return fs.readFile(full, (err, data) => {
+      if (err) { res.writeHead(404); return res.end('not found'); }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.end(data);
+    });
+  }
+
+  if (req.headers['x-token'] !== TOKEN) return json(res, 401, { error: '連線已過期，請從啟動器重新開啟聊天介面。' });
+
+  try {
+    if (p === '/api/info' && req.method === 'GET') {
+      return json(res, 200, { accounts: ACCOUNTS.map((a) => ({ id: a.id, name: a.name, workDir: a.workDir })) });
+    }
+    if (p === '/api/conversations' && req.method === 'GET') {
+      const acc = url.searchParams.get('account');
+      return json(res, 200, conversations.filter((c) => !acc || c.account === acc).sort((a, b) => b.updated - a.updated).map(summary));
+    }
+    if (p === '/api/conversations' && req.method === 'POST') {
+      const body = await readBody(req);
+      const accId = getAccount(body.account).id;
+      const pr = body.projectId && findProject(body.projectId);
+      const c = { id: crypto.randomUUID(), account: accId, projectId: pr && pr.account === accId ? pr.id : null, pinned: false, title: '新對話', sessionId: null, messages: [], updated: Date.now() };
+      conversations.push(c); save();
+      return json(res, 200, summary(c));
+    }
+    if (p === '/api/limits' && req.method === 'GET') {
+      const acc = getAccount(url.searchParams.get('account'));
+      const live = await fetchUsage(acc);
+      return json(res, 200, { live, limits: limits[acc.id] || {} });
+    }
+    if (p === '/api/projects' && req.method === 'GET') {
+      const acc = url.searchParams.get('account');
+      return json(res, 200, projects.filter((x) => !acc || x.account === acc));
+    }
+    if (p === '/api/projects' && req.method === 'POST') {
+      const body = await readBody(req);
+      const acc = getAccount(body.account);
+      const name = String(body.name || '').trim().slice(0, 60);
+      if (!name) return json(res, 400, { error: '專案名稱是空的' });
+      const workDir = projectDir(acc, name, body.workDir);
+      try { fs.mkdirSync(workDir, { recursive: true }); } catch (e) { return json(res, 400, { error: '資料夾建立失敗：' + e.message }); }
+      const pr = { id: crypto.randomUUID(), account: acc.id, name, workDir, pinned: false, created: Date.now() };
+      projects.push(pr); saveProjects();
+      return json(res, 200, pr);
+    }
+    const pm = p.match(/^\/api\/projects\/([0-9a-f-]{36})$/i);
+    if (pm) {
+      const pr = findProject(pm[1]);
+      if (!pr) return json(res, 404, { error: '找不到這個專案' });
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        if (typeof body.name === 'string' && body.name.trim()) pr.name = body.name.trim().slice(0, 60);
+        if (typeof body.pinned === 'boolean') pr.pinned = body.pinned;
+        saveProjects(); return json(res, 200, pr);
+      }
+      if (req.method === 'DELETE') {
+        // 只移除清單，不刪資料夾裡的檔案；對話移到「未分類」
+        projects = projects.filter((x) => x !== pr); saveProjects();
+        for (const c of conversations) if (c.projectId === pr.id) c.projectId = null;
+        save(); return json(res, 200, { ok: true });
+      }
+    }
+    const m = p.match(/^\/api\/conversations\/([0-9a-f-]{36})(\/send|\/stop|\/rename|\/update)?$/i);
+    if (m) {
+      const conv = findConv(m[1]);
+      if (!conv) return json(res, 404, { error: '找不到這個對話' });
+      const action = m[2];
+      if (!action && req.method === 'GET') return json(res, 200, conv);
+      if (!action && req.method === 'DELETE') {
+        killTree(running.get(conv.id));
+        conversations = conversations.filter((c) => c !== conv); save();
+        return json(res, 200, { ok: true });
+      }
+      if (action === '/rename' && req.method === 'POST') {
+        const body = await readBody(req);
+        conv.title = String(body.title || '').trim().slice(0, 80) || conv.title; save();
+        return json(res, 200, summary(conv));
+      }
+      if (action === '/update' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (typeof body.pinned === 'boolean') conv.pinned = body.pinned;
+        if ('projectId' in body) {
+          if (running.has(conv.id)) return json(res, 409, { error: '回覆中不能移動' });
+          const pr = body.projectId && findProject(body.projectId);
+          const np = pr && pr.account === conv.account ? pr.id : null;
+          // 換資料夾後舊的 Claude 工作階段接不上，下一則訊息開新階段
+          if (np !== (conv.projectId || null)) { conv.projectId = np; conv.sessionId = null; }
+        }
+        save(); return json(res, 200, summary(conv));
+      }
+      if (action === '/stop' && req.method === 'POST') {
+        killTree(running.get(conv.id));
+        return json(res, 200, { ok: true });
+      }
+      if (action === '/send' && req.method === 'POST') {
+        const body = await readBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) return json(res, 400, { error: '訊息是空的' });
+        if (running.has(conv.id)) return json(res, 409, { error: '這個對話還在回覆中' });
+
+        conv.messages.push({ role: 'user', text, at: Date.now() });
+        if (conv.title === '新對話') conv.title = text.replace(/\s+/g, ' ').slice(0, 30);
+        conv.updated = Date.now(); save();
+
+        // 以 Server-Sent Events 串流回傳
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+        const send = (event, data) => { if (!res.writableEnded) res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); };
+        const tools = [];
+        const sendWrap = (event, data) => { if (event === 'tool') tools.push(data); send(event, data); };
+        runClaude(conv, text, body.mode, sendWrap, (err, answer) => {
+          delete usageCache[conv.account]; // 回覆完重新查用量
+          conv.messages.push({ role: 'assistant', text: answer, tools, at: Date.now() });
+          conv.updated = Date.now(); save();
+          send('done', { title: conv.title });
+          res.end();
+        });
+        return;
+      }
+    }
+    json(res, 404, { error: 'not found' });
+  } catch (e) {
+    json(res, 500, { error: String(e.message || e) });
+  }
+});
+
+// 公司電腦常把某些連接埠保留給 Hyper-V/WSL（會出現 EACCES），或已被別的程式占用：
+// 依序換下一個連接埠試，實際用的寫進 data\port.txt 給啟動器讀。
+const PORT_FILE = path.join(DATA_DIR, 'port.txt');
+try { fs.unlinkSync(PORT_FILE); } catch {}
+const PORT_CANDIDATES = [CONFIG.port];
+for (let k = 1; k <= 10; k++) PORT_CANDIDATES.push(CONFIG.port + k);
+PORT_CANDIDATES.push(28765, 38765, 18765, 47765, 25765);
+let portIdx = 0;
+server.on('error', (e) => {
+  if ((e.code === 'EACCES' || e.code === 'EADDRINUSE') && portIdx < PORT_CANDIDATES.length - 1) {
+    console.log('連接埠 ' + PORT_CANDIDATES[portIdx] + ' 不能用（' + e.code + '），改試下一個');
+    portIdx++; return server.listen(PORT_CANDIDATES[portIdx], '127.0.0.1');
+  }
+  console.error('找不到可用的連接埠：', e);
+  process.exit(1);
+});
+server.on('listening', () => {
+  const port = server.address().port;
+  CONFIG.port = port;
+  ALLOWED_HOSTS = new Set(['127.0.0.1:' + port, 'localhost:' + port]);
+  fs.writeFileSync(PORT_FILE, String(port));
+  fs.writeFileSync(PID_FILE, String(process.pid));
+  console.log('Claude Code：' + CONFIG.claudeCommand + (USE_PORTABLE_CLAUDE ? '（可攜版）' : '（系統安裝）'));
+  console.log('AI 聊天介面已啟動：http://127.0.0.1:' + CONFIG.port + '/（連線金鑰在 data\\token.txt，不寫進紀錄檔）');
+  for (const a of ACCOUNTS) console.log('［' + a.name + '］工作資料夾：' + a.workDir + '　設定：' + (a.configDir || '預設（不更動）'));
+  console.log('要停止請在啟動器按「停止聊天介面」。');
+});
+server.listen(PORT_CANDIDATES[0], '127.0.0.1');
+
+function shutdown() {
+  for (const c of running.values()) killTree(c);
+  if (saveTimer) { clearTimeout(saveTimer); try { fs.writeFileSync(CONV_FILE, JSON.stringify(conversations, null, 1)); } catch {} }
+  try { if (fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) { fs.unlinkSync(PID_FILE); fs.unlinkSync(PORT_FILE); } } catch {}
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
