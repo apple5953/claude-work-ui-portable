@@ -123,6 +123,8 @@
     <select id="mode" title="控制 AI 能不能動到工作資料夾裡的檔案">
       <option value="default">只聊天、讀檔（安全）</option>
       <option value="acceptEdits">可編輯檔案</option>
+      <option value="auto">自動（可改檔、跑指令，危險動作會擋）</option>
+      <option value="bypassPermissions">完全權限（不詢問，全部直接做）</option>
       <option value="plan">只做規劃</option>
     </select>
   </header>
@@ -157,7 +159,10 @@
   let abortCtl = null;
 
   modeEl.value = localStorage.getItem('mode') || 'default';
-  modeEl.onchange = () => localStorage.setItem('mode', modeEl.value);
+  modeEl.onchange = () => {
+    if (modeEl.value === 'bypassPermissions' && !confirm('完全權限：AI 會直接改檔、執行任何指令，不會先問你。\n只在你信任這個工作資料夾、而且看得懂它在做什麼時使用。\n\n確定要切換嗎？')) { modeEl.value = localStorage.getItem('mode') || 'default'; return; }
+    localStorage.setItem('mode', modeEl.value);
+  };
 
   async function api(path, opts = {}) {
     const res = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN, ...(opts.headers || {}) } });

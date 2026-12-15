@@ -252,7 +252,8 @@ async function fetchUsage(acc) {
   } catch (e) { console.log('用量查詢失敗 ' + acc.id + '：' + e.message); return false; }
 }
 const SESSION_RE = /^[0-9a-f-]{36}$/i;
-const MODES = new Set(['default', 'acceptEdits', 'plan']);
+// auto＝和終端機的自動模式一樣（安全的動作直接做、危險的擋下）；bypassPermissions＝完全不詢問
+const MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']);
 
 function runClaude(conv, prompt, mode, send, done) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
