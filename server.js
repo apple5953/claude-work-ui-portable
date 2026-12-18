@@ -54,6 +54,13 @@ const ACCOUNTS = rawAccounts.map((a, i) => ({
   webSearch: a.webSearch === true,
   // mcpConfig：這個帳號只載入這個檔案裡的 MCP 連接（其他地方設定的一律不載入）
   mcpConfig: a.mcpConfig ? path.resolve(APP_DIR, expandEnv(a.mcpConfig)) : '',
+  // guardedMcp：{ file, disallowedTools }，有禁用清單才會載入的 MCP 連接；清單是空的就整個不載入
+  guardedMcp: a.guardedMcp && a.guardedMcp.file && Array.isArray(a.guardedMcp.disallowedTools) && a.guardedMcp.disallowedTools.length
+    && a.guardedMcp.disallowedTools.every((n) => /^mcp__[\w-]+$/.test(n))
+    ? { file: path.resolve(APP_DIR, expandEnv(a.guardedMcp.file)), disallowedTools: a.guardedMcp.disallowedTools } : null,
+  // readOnlyDirs：工作資料夾以外，可以讀但不能改的資料夾；denyDirs：一律不能讀也不能改的資料夾
+  readOnlyDirs: (Array.isArray(a.readOnlyDirs) ? a.readOnlyDirs : []).map((d) => path.resolve(APP_DIR, expandEnv(d))),
+  denyDirs: (Array.isArray(a.denyDirs) ? a.denyDirs : []).map((d) => path.resolve(APP_DIR, expandEnv(d))),
 }));
 const CONFIG = {
   port: Number(rawConfig.port) || 8765,
@@ -285,12 +292,29 @@ function restartSelf() {
 function mcpServerNames(file) {
   try { return Object.keys(JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).mcpServers || {}).filter((n) => /^[\w-]+$/.test(n)); } catch { return []; }
 }
+// 資料夾權限：--restricted 會忽略帳號自己的 settings.json，所以寫成一個檔用 --settings 帶入
+function folderArgs(acc) {
+  if (!acc.readOnlyDirs.length && !acc.denyDirs.length) return [];
+  // D:\\資料夾 → //d/資料夾/**（Claude Code 權限規則的絕對路徑寫法）
+  const rule = (d) => '//' + d.replace(/^([A-Za-z]):/, (m, c) => c.toLowerCase()).replace(/\\/g, '/').replace(/\/+$/, '') + '/**';
+  const deny = acc.readOnlyDirs.map((d) => 'Edit(' + rule(d) + ')');
+  for (const d of acc.denyDirs) deny.push('Read(' + rule(d) + ')', 'Edit(' + rule(d) + ')');
+  const file = path.join(DATA_DIR, 'folder-rules-' + acc.id + '.json');
+  fs.writeFileSync(file, JSON.stringify({ permissions: { deny } }, null, 2)); // 寫不進去就丟出錯誤，不會少了規則還照跑
+  const dirs = acc.readOnlyDirs.filter((d) => fs.existsSync(d));
+  return ['--settings', file, ...(dirs.length ? ['--add-dir', ...dirs] : [])];
+}
 function accountArgs(acc) {
-  const a = [];
+  const a = folderArgs(acc);
   const allow = [];
   if (acc.restricted) a.push('--restricted');
   if (acc.mcpConfig && fs.existsSync(acc.mcpConfig)) {
-    a.push('--mcp-config', acc.mcpConfig, '--strict-mcp-config');
+    const guarded = acc.guardedMcp && fs.existsSync(acc.guardedMcp.file) ? acc.guardedMcp : null;
+    a.push('--mcp-config', acc.mcpConfig, ...(guarded ? [guarded.file] : []), '--strict-mcp-config');
+    if (guarded) {
+      a.push('--disallowedTools', guarded.disallowedTools.join(','));
+      allow.push(...mcpServerNames(guarded.file).map((n) => 'mcp__' + n));
+    }
     // 聊天模式沒辦法跳出「允許嗎？」，所以設定檔裡列的 MCP 連接直接允許
     const names = mcpServerNames(acc.mcpConfig);
     allow.push(...names.map((n) => 'mcp__' + n));
@@ -306,6 +330,63 @@ function convWorkDir(conv) {
   const pr = conv.projectId && findProject(conv.projectId);
   return pr ? pr.workDir : getAccount(conv.account).workDir;
 }
+// ---------- 附件（照片／檔案）與允許資料夾 ----------
+const IMG_EXT = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+const MAX_FILES = 10, MAX_FILE_BYTES = 15e6, MAX_SEND_BYTES = 40e6;
+// 附件存在對話的工作資料夾裡（受限帳號只讀得到工作資料夾）；「調整這個介面」的複本不能放，改放 data\uploads
+function attachDir(conv) {
+  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  if (conv.projectId === UI_PROJECT) return path.join(DATA_DIR, 'uploads', day);
+  return path.join(convWorkDir(conv), '附件', day);
+}
+function saveAttachments(conv, files) {
+  if (!Array.isArray(files) || !files.length) return [];
+  if (files.length > MAX_FILES) throw new Error('一次最多附 ' + MAX_FILES + ' 個檔案');
+  const dir = attachDir(conv); fs.mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  return files.map((f, i) => {
+    const buf = Buffer.from(String(f.data || ''), 'base64');
+    if (!buf.length) throw new Error('附件「' + (f.name || '') + '」是空的');
+    if (buf.length > MAX_FILE_BYTES) throw new Error('附件「' + (f.name || '') + '」超過 15 MB');
+    let name = safeName(path.basename(String(f.name || 'file'))).replace(/^\.+/, '') || 'file';
+    if (!path.extname(name) && /^image\/(png|jpeg|gif|webp)$/.test(f.type || '')) name += '.' + f.type.split('/')[1].replace('jpeg', 'jpg');
+    const full = path.join(dir, stamp + '_' + i + '_' + name);
+    fs.writeFileSync(full, buf);
+    return { name, path: full, image: !!IMG_EXT[path.extname(name).toLowerCase()] };
+  });
+}
+const under = (child, parent) => { const r = path.relative(parent.toLowerCase(), child.toLowerCase()); return r === '' || (!!r && !r.startsWith('..') && !path.isAbsolute(r)); };
+// 允許資料夾：對話額外可以讀寫的本機資料夾（--add-dir）。受限帳號一律不行，只能用 config.json 的 readOnlyDirs
+function cleanDirs(acc, dirs) {
+  if (!Array.isArray(dirs)) return [];
+  if (dirs.length && acc.restricted) throw new Error('「' + acc.name + '」是受限帳號，不能在聊天裡加資料夾（要給它看的資料夾請寫在 config.json 的 readOnlyDirs）');
+  const out = [];
+  for (const d0 of dirs.slice(0, 10)) {
+    const d = String(d0 || '').trim(); if (!d) continue;
+    if (!path.isAbsolute(d)) throw new Error('資料夾要寫完整路徑（例如 D:\\資料\\某案）：' + d);
+    const full = path.resolve(d);
+    let st; try { st = fs.statSync(full); } catch { throw new Error('找不到這個資料夾：' + full); }
+    if (!st.isDirectory()) throw new Error('這不是資料夾：' + full);
+    if (path.parse(full).root === full) throw new Error('不能允許整個磁碟（' + full + '），請選裡面的資料夾');
+    if (under(full, DATA_DIR) || under(DATA_DIR, full)) throw new Error('不能允許含有登入資料的資料夾：' + full);
+    if (acc.denyDirs.some((x) => under(full, x))) throw new Error('這個帳號被設定為不能碰：' + full);
+    if (!out.some((x) => x.toLowerCase() === full.toLowerCase())) out.push(full);
+  }
+  return out;
+}
+// 用 Windows 的「選擇資料夾」視窗挑路徑（只在本機、使用者按了按鈕才開）
+function pickFolder() {
+  return new Promise((resolve) => {
+    if (!IS_WIN) return resolve({ error: '只有 Windows 能用瀏覽視窗，請直接貼上路徑' });
+    const ps = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
+      "$o=New-Object System.Windows.Forms.Form -Property @{TopMost=$true;ShowInTaskbar=$false}; " +
+      "$d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='選擇要讓 AI 使用的資料夾'; $d.ShowNewFolderButton=$false; " +
+      "if($d.ShowDialog($o) -eq 'OK'){[Console]::Out.Write($d.SelectedPath)}; $o.Dispose()";
+    execFile('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true, timeout: 10 * 60e3, encoding: 'utf8' },
+      (err, out) => resolve(err && !out ? { error: '開不了選擇視窗：' + err.message } : { path: String(out || '').trim() }));
+  });
+}
+
 // 舊資料沒有帳號欄位，視為第一個帳號
 for (const c of conversations) if (!c.account) c.account = ACCOUNTS[0].id;
 
@@ -430,6 +511,11 @@ function runClaude(conv, prompt, mode, send, done) {
   if (MODES.has(mode) && mode !== 'default') args.push('--permission-mode', mode);
   args.push(...accountArgs(acc0));
   if (conv.sessionId && SESSION_RE.test(conv.sessionId)) args.push('--resume', conv.sessionId);
+  // 這個對話額外允許的資料夾（送出前已檢查過；資料夾被刪掉就略過）
+  if (!acc0.restricted && Array.isArray(conv.dirs)) {
+    const ok = conv.dirs.filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } });
+    if (ok.length) args.push('--add-dir', ...ok);
+  }
 
   // 使用者訊息只透過 stdin 傳入，不放進命令列，避免引號或特殊字元出問題
   const acc = getAccount(conv.account);
@@ -552,10 +638,10 @@ function json(res, status, obj) {
   res.end(JSON.stringify(obj));
 }
 
-function readBody(req) {
+function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on('data', (c) => { size += c.length; if (size > 2e6) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
+    req.on('data', (c) => { size += c.length; if (size > (limit || 2e6)) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -731,12 +817,35 @@ const server = http.createServer(async (req, res) => {
         save(); return json(res, 200, { ok: true });
       }
     }
-    const m = p.match(/^\/api\/conversations\/([0-9a-f-]{36})(\/send|\/stop|\/rename|\/update)?$/i);
+    if (p === '/api/pick-folder' && req.method === 'POST') return json(res, 200, await pickFolder());
+    if (p === '/api/check-dirs' && req.method === 'POST') {
+      const body = await readBody(req);
+      try { return json(res, 200, { dirs: cleanDirs(getAccount(body.account), body.dirs) }); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    const m = p.match(/^\/api\/conversations\/([0-9a-f-]{36})(\/send|\/stop|\/rename|\/update|\/dirs|\/file)?$/i);
     if (m) {
       const conv = findConv(m[1]);
       if (!conv) return json(res, 404, { error: '找不到這個對話' });
       const action = m[2];
       if (!action && req.method === 'GET') return json(res, 200, conv);
+      if (action === '/dirs' && req.method === 'POST') {
+        const body = await readBody(req);
+        try { conv.dirs = cleanDirs(getAccount(conv.account), body.dirs); } catch (e) { return json(res, 400, { error: e.message }); }
+        save(); return json(res, 200, { dirs: conv.dirs });
+      }
+      // 對話裡附過的圖片（給畫面顯示縮圖）：只給這個對話自己記錄的檔案
+      if (action === '/file' && req.method === 'GET') {
+        const mi = Number(url.searchParams.get('m')), fi = Number(url.searchParams.get('f'));
+        const f = conv.messages[mi] && Array.isArray(conv.messages[mi].files) && conv.messages[mi].files[fi];
+        const type = f && IMG_EXT[path.extname(f.path).toLowerCase()];
+        if (!type) return json(res, 404, { error: 'not found' });
+        return fs.readFile(f.path, (err, data) => {
+          if (err) return json(res, 404, { error: '檔案已不在原位置' });
+          res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+          res.end(data);
+        });
+      }
       if (!action && req.method === 'DELETE') {
         killTree(running.get(conv.id));
         conversations = conversations.filter((c) => c !== conv); save();
@@ -764,13 +873,20 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true });
       }
       if (action === '/send' && req.method === 'POST') {
-        const body = await readBody(req);
-        const text = String(body.text || '').trim();
-        if (!text) return json(res, 400, { error: '訊息是空的' });
+        const body = await readBody(req, MAX_SEND_BYTES * 1.4);
+        let text = String(body.text || '').trim();
+        const hasFiles = Array.isArray(body.files) && body.files.length;
+        if (!text && !hasFiles) return json(res, 400, { error: '訊息是空的' });
         if (running.has(conv.id)) return json(res, 409, { error: '這個對話還在回覆中' });
+        let files = [];
+        try {
+          if (Array.isArray(body.dirs)) conv.dirs = cleanDirs(getAccount(conv.account), body.dirs);
+          files = saveAttachments(conv, body.files);
+        } catch (e) { return json(res, 400, { error: e.message }); }
+        if (!text) text = '請看附件。';
 
-        conv.messages.push({ role: 'user', text, at: Date.now() });
-        if (conv.title === '新對話') conv.title = text.replace(/\s+/g, ' ').slice(0, 30);
+        conv.messages.push(Object.assign({ role: 'user', text, at: Date.now() }, files.length ? { files } : {}));
+        if (conv.title === '新對話') conv.title = (text === '請看附件。' && files.length ? files[0].name : text).replace(/\s+/g, ' ').slice(0, 30);
         conv.updated = Date.now(); save();
 
         // 以 Server-Sent Events 串流回傳
@@ -785,12 +901,14 @@ const server = http.createServer(async (req, res) => {
           res.end();
         };
         // 公司 AI 回來的答案，個人 AI 的工作階段並不知道：下一次由個人回答時，把它們一併帶進去
+        // 附件：存成檔案後告訴 AI 路徑，由 AI 用讀檔工具看（圖片也看得到）
+        const attachNote = files.length ? '（使用者附上了以下檔案，請先用 Read 工具讀取它們再回答）\n' + files.map((f) => '- ' + f.path).join('\n') + '\n\n' : '';
         const runHere = () => {
-          let prompt = text;
+          let prompt = attachNote + text;
           const carry = Array.isArray(conv.carry) ? conv.carry : [];
           if (carry.length) {
             prompt = '（背景：以下是先前交給另一個助理處理的公開題目與它的回覆，供你參考）\n' +
-              carry.map((c) => '## 題目：' + c.task + '\n' + c.answer).join('\n\n').slice(-12000) + '\n\n（以下是使用者這次的訊息）\n' + text;
+              carry.map((c) => '## 題目：' + c.task + '\n' + c.answer).join('\n\n').slice(-12000) + '\n\n（以下是使用者這次的訊息）\n' + attachNote + text;
           }
           runClaude(conv, prompt, body.mode, sendWrap, (err, answer) => {
             delete usageCache[conv.account]; // 回覆完重新查用量
@@ -799,7 +917,8 @@ const server = http.createServer(async (req, res) => {
           });
         };
         // 自動分派只在 to 帳號（個人）發出、且不是「調整介面」專案時才做
-        if (!(body.autoRoute && ROUTER && conv.account === EXCHANGE.to && conv.projectId !== UI_PROJECT)) { runHere(); return; }
+        // 有附件一律留在原帳號：附件可能含內部資料，不交給別的帳號
+        if (!(body.autoRoute && ROUTER && conv.account === EXCHANGE.to && conv.projectId !== UI_PROJECT) || files.length) { runHere(); return; }
         running.set(conv.id, null); // 判斷期間先佔住，避免重複送出
         send('notice', { message: '自動分派判斷中…' });
         const dec = await decideRoute(text);

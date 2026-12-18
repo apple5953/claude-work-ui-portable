@@ -67,6 +67,8 @@
   .item.sub { padding-left: 28px; }
   .item .pin { visibility: visible; color: var(--accent); }
   .ctx { font-size: 11px; color: var(--muted); margin-left: 2px; }
+  .sec.fold { cursor: pointer; user-select: none; border-radius: 6px; }
+  .sec.fold:hover { color: var(--text); }
   .item.inbox span::before { content: '📄 '; }
   .item.inbox small { color: var(--muted); font-size: 11px; }
   #routeWrap { font-size: 12px; color: var(--muted); white-space: nowrap; cursor: pointer; }
@@ -145,6 +147,41 @@
   #send.stop { background: var(--text); color: var(--bg); }
   .hint { font-size: 12px; color: var(--muted); text-align: center; margin-top: 8px; }
 
+  /* ＋ 選單、附件、允許資料夾 */
+  .plus-wrap { position: relative; flex: none; }
+  #plusBtn { border: 1px solid var(--line); background: none; color: var(--muted); width: 32px; height: 32px; border-radius: 10px; font-size: 20px; line-height: 1; padding: 0; display: grid; place-items: center; }
+  #plusBtn:hover, #plusBtn.on { background: var(--hover); color: var(--text); }
+  .pmenu { position: absolute; left: 0; bottom: 40px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 6px; min-width: 240px; z-index: 40; display: none; }
+  .pmenu.show { display: block; }
+  .pmenu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 8px; font-size: 14px; }
+  .pmenu button:hover:not(:disabled) { background: var(--hover); }
+  .pmenu button:disabled { opacity: .45; cursor: default; }
+  .pmenu .ic { width: 18px; text-align: center; }
+  .pmenu .k { margin-left: auto; color: var(--muted); font-size: 12px; }
+  .attach { display: flex; flex-wrap: wrap; gap: 6px; }
+  .attach:empty { display: none; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 1px solid var(--line); background: var(--panel); border-radius: 10px; padding: 3px 4px 3px 8px; font-size: 12.5px; color: var(--muted); }
+  .chip img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; margin-left: -4px; }
+  .chip .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+  .chip.dir .n { max-width: 420px; color: var(--text); }
+  .chip button { border: 0; background: none; color: var(--muted); padding: 0 6px; border-radius: 6px; }
+  .chip button:hover { background: var(--hover); color: var(--text); }
+  .composer.dragover .box { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+  .msg.user { flex-direction: column; align-items: flex-end; gap: 6px; }
+  .ufiles { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: 80%; }
+  .ufiles img { max-width: 220px; max-height: 180px; border-radius: 12px; border: 1px solid var(--line); cursor: zoom-in; display: block; }
+  .ufiles .chip { cursor: default; }
+  .imgview { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: none; align-items: center; justify-content: center; z-index: 60; cursor: zoom-out; }
+  .imgview.show { display: flex; }
+  .imgview img { max-width: 94vw; max-height: 92vh; border-radius: 8px; }
+  .dirform { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 13.5px; }
+  .dirform .r { display: flex; gap: 8px; }
+  .dirform input { flex: 1; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 6px 10px; font: 14px var(--sans); }
+  .dirform button { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 5px 12px; font-size: 13px; }
+  .dirform button.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .dirform .tip { color: var(--muted); font-size: 12.5px; }
+  .dirform .bad { color: var(--danger); font-size: 13px; white-space: pre-wrap; }
+
   /* MCP 連線狀態面板 */
   .hbtn { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 3px 10px; font-size: 13px; color: var(--muted); }
   .hbtn:hover { color: var(--text); }
@@ -188,12 +225,32 @@
       <div class="mcp-body" id="mcpBody"></div>
     </div>
   </div>
+  <div class="mcp-mask" id="dirMask">
+    <div class="mcp-panel" role="dialog" aria-label="允許本機資料夾" style="width:min(620px, calc(100% - 32px))">
+      <div class="mcp-head"><b>允許本機資料夾</b><span class="grow"></span><button id="dirClose" title="關閉">✕</button></div>
+      <div class="dirform">
+        <div class="tip">這個對話裡的 AI 除了工作資料夾，也可以讀（依上方模式也可能修改）這裡加入的資料夾。只對目前這個對話有效。</div>
+        <div class="r"><input id="dirInput" placeholder="貼上完整路徑，例如 D:\資料\某案"><button id="dirBrowse">瀏覽…</button><button class="go" id="dirAdd">加入</button></div>
+        <div class="bad" id="dirErr"></div>
+      </div>
+    </div>
+  </div>
+  <div class="imgview" id="imgView"><img alt=""></div>
   <div id="scroll"><div id="msgs"></div></div>
   <div class="uibar" id="uibar"><span id="uitext"></span><button class="go" id="uiApply">套用並重新整理</button><button id="uiDiscard">放棄變更</button><button id="uiRevert">還原上一版</button></div>
   <div class="composer">
     <div class="box">
+      <div class="attach" id="attachBar"></div>
       <textarea id="input" rows="1" placeholder="有什麼可以幫你的嗎？（Enter 送出，Shift+Enter 換行）"></textarea>
       <div class="row">
+        <div class="plus-wrap">
+          <button id="plusBtn" title="加入檔案、相片或資料夾">+</button>
+          <div class="pmenu" id="plusMenu">
+            <button id="mFile"><span class="ic">📎</span>新增檔案或相片<span class="k">Ctrl+U</span></button>
+            <button id="mDir"><span class="ic">📁</span>允許本機資料夾…</button>
+          </div>
+          <input type="file" id="fileInput" multiple hidden>
+        </div>
         <select id="mode" title="模式：控制 AI 能不能動到工作資料夾裡的檔案">
           <option value="default">只聊天、讀檔（安全）</option>
           <option value="acceptEdits">可編輯檔案</option>
@@ -245,6 +302,8 @@
   let accounts = [];       // 帳號清單
   let accountId = localStorage.getItem('account') || '';
   let busy = false;
+  let pending = [];        // 還沒送出的附件
+  let dirs = [];           // 這個對話額外允許的資料夾
   let abortCtl = null;
 
   modeEl.value = localStorage.getItem('mode') || 'default';
@@ -312,6 +371,7 @@
 
   function renderEmpty() {
     const a = curAccount();
+    if (!current) { dirs = []; renderAttach(); }
     const hr = new Date().getHours();
     const greet = hr < 5 ? '夜深了' : hr < 11 ? '早安' : hr < 14 ? '午安' : hr < 18 ? '下午好' : '晚安';
     msgsEl.innerHTML = '<div class="empty"><h2><span class="spark">' + SPARK + '</span>' + greet + '，今天要處理什麼？</h2><div></div></div>';
@@ -319,10 +379,30 @@
     const pr = selProject && projOf(selProject);
     msgsEl.querySelector('.empty div').textContent = a ? '目前使用「' + a.name + '」帳號' + (pr ? '，專案「' + pr.name + '」' : '') + '，檔案會放在 ' + (pr ? pr.workDir : a.workDir) : '';
   }
-  function userEl(text) {
+  // files：[{ name, image, src?（剛送出時的本機預覽）}]；mi：這則訊息在對話裡的位置（從伺服器載圖用）
+  function userEl(text, files, mi) {
     const d = document.createElement('div'); d.className = 'msg user';
-    const b = document.createElement('div'); b.className = 'bubble'; b.textContent = text; d.appendChild(b); return d;
+    if (files && files.length) {
+      const w = document.createElement('div'); w.className = 'ufiles';
+      files.forEach((f, fi) => {
+        if (f.image) {
+          const img = document.createElement('img'); img.alt = f.name; img.title = f.name;
+          if (f.src) img.src = f.src;
+          else if (current && typeof mi === 'number') {
+            const cid = current.id;
+            api('/api/conversations/' + cid + '/file?m=' + mi + '&f=' + fi).then((r) => r.blob()).then((b) => { img.src = URL.createObjectURL(b); })
+              .catch(() => { img.replaceWith(fileChip(f.name + '（檔案已移走）')); });
+          }
+          img.onclick = () => { if (img.src) { $('imgView').querySelector('img').src = img.src; $('imgView').classList.add('show'); } };
+          w.appendChild(img);
+        } else w.appendChild(fileChip(f.name));
+      });
+      d.appendChild(w);
+    }
+    if (text) { const b = document.createElement('div'); b.className = 'bubble'; b.textContent = text; d.appendChild(b); }
+    return d;
   }
+  function fileChip(name) { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '📎 ' + name; return c; }
   function aiEl() {
     const d = document.createElement('div'); d.className = 'msg ai';
     d.innerHTML = '<div class="tools"></div><div class="body"></div><div class="extra"></div><div class="actions"></div>'; return d;
@@ -350,7 +430,14 @@
     let d;
     try { d = await (await api('/api/inbox?account=' + encodeURIComponent(accountId))).json(); } catch { inboxRole = null; return; }
     inboxRole = d.role;
-    section(d.role === 'to' ? '📥 收件匣（' + d.fromName + ' AI 的產出）' : '📤 收件匣（已交出的檔案）');
+    // 收件匣可收合（預設收合），狀態依帳號記在 localStorage
+    const foldKey = 'inboxOpen:' + accountId;
+    const open = localStorage.getItem(foldKey) === '1';
+    const head = section((open ? '▾ ' : '▸ ') + (d.role === 'to' ? '📥 收件匣（' + d.fromName + ' AI 的產出）' : '📤 收件匣（已交出的檔案）') + (d.items.length ? '　' + d.items.length : ''));
+    head.classList.add('fold');
+    head.title = open ? '點一下收合' : '點一下展開';
+    head.onclick = () => { localStorage.setItem(foldKey, open ? '0' : '1'); loadList(); };
+    if (!open) return;
     if (!d.items.length) { const n = document.createElement('div'); n.className = 'sec'; n.textContent = d.role === 'to' ? '目前沒有檔案' : '在回覆下方按「存到收件匣」'; listEl.appendChild(n); }
     for (const it of d.items.slice(0, 30)) {
       const row = document.createElement('div'); row.className = 'item inbox';
@@ -376,8 +463,8 @@
     msgsEl.innerHTML = '';
     if (!conv.messages.length) return renderEmpty();
     setHome(false);
-    for (const msg of conv.messages) {
-      if (msg.role === 'user') msgsEl.appendChild(userEl(msg.text));
+    conv.messages.forEach((msg, mi) => {
+      if (msg.role === 'user') msgsEl.appendChild(userEl(msg.files && msg.files.length && msg.text === '請看附件。' ? '' : msg.text, msg.files, mi));
       else {
         const el = aiEl();
         (msg.tools || []).forEach((t) => addTool(el, t));
@@ -386,7 +473,8 @@
         addActions(el, msg.text);
         msgsEl.appendChild(el);
       }
-    }
+    });
+    dirs = Array.isArray(conv.dirs) ? conv.dirs.slice() : []; renderAttach();
     toBottom(true);
   }
 
@@ -402,6 +490,7 @@
     const t = document.createElement('span'); t.textContent = text; d.appendChild(t);
     if (addFn) d.appendChild(rowBtn('＋', '新增專案', addFn));
     listEl.appendChild(d);
+    return d;
   }
   function convRow(c, sub, drag) {
     const d = document.createElement('div'); d.className = 'item' + (sub ? ' sub' : '') + (current && current.id === c.id ? ' active' : '');
@@ -695,11 +784,12 @@
     sendBtn.classList.toggle('stop', v);
     updateSend();
   }
-  function updateSend() { sendBtn.disabled = !busy && !input.value.trim(); }
+  function updateSend() { sendBtn.disabled = !busy && !input.value.trim() && !pending.length; }
 
   async function send() {
     const text = input.value.trim();
-    if (!text || busy) return;
+    if ((!text && !pending.length) || busy) return;
+    const files = pending.slice(), sendDirs = dirs.slice();
     setBusy(true); // 立刻鎖住，避免連按 Enter 重複送出
     if (!current) {
       try {
@@ -712,9 +802,9 @@
     }
     if (!current.messages.length) msgsEl.innerHTML = '';
     setHome(false);
-    input.value = ''; autosize();
-    current.messages.push({ role: 'user', text });
-    msgsEl.appendChild(userEl(text));
+    input.value = ''; pending = []; renderAttach(); autosize();
+    current.messages.push({ role: 'user', text, files: files.map((f) => ({ name: f.name, image: f.image })) });
+    msgsEl.appendChild(userEl(text, files));
     const el = aiEl(); msgsEl.appendChild(el);
     const body = el.querySelector('.body'), extra = el.querySelector('.extra');
     body.innerHTML = thinkingHtml('思考中');
@@ -727,7 +817,7 @@
     abortCtl = new AbortController();
     try {
       const res = await api('/api/conversations/' + current.id + '/send', {
-        method: 'POST', body: JSON.stringify({ text, mode: current.projectId === '__ui__' && modeEl.value === 'default' ? 'acceptEdits' : modeEl.value, autoRoute: !!(routerInfo && !$('routeWrap').hidden && $('autoRoute').checked) }), signal: abortCtl.signal,
+        method: 'POST', body: JSON.stringify({ text, files: files.map((f) => ({ name: f.name, type: f.type, data: f.data })), dirs: curAccount() && curAccount().restricted ? undefined : sendDirs, mode: current.projectId === '__ui__' && modeEl.value === 'default' ? 'acceptEdits' : modeEl.value, autoRoute: !!(routerInfo && !$('routeWrap').hidden && $('autoRoute').checked) }), signal: abortCtl.signal,
       });
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
       while (true) {
@@ -777,6 +867,111 @@
   sendBtn.innerHTML = ICON_SEND;
   sendBtn.onclick = () => (busy ? stop() : send());
   $('newBtn').onclick = newConv;
+
+  // ---------- ＋ 選單：附件（照片／檔案）與允許資料夾 ----------
+  const MAX_FILE = 15 * 1024 * 1024, MAX_FILES = 10;
+  const plusMenu = $('plusMenu'), plusBtn = $('plusBtn');
+  const closeMenu = () => { plusMenu.classList.remove('show'); plusBtn.classList.remove('on'); };
+  plusBtn.onclick = (e) => {
+    e.stopPropagation();
+    const a = curAccount();
+    $('mDir').disabled = !!(a && a.restricted);
+    $('mDir').title = a && a.restricted ? '「' + a.name + '」是受限帳號，不能在聊天裡加資料夾' : '';
+    plusMenu.classList.toggle('show'); plusBtn.classList.toggle('on', plusMenu.classList.contains('show'));
+  };
+  document.addEventListener('click', (e) => { if (!e.target.closest('.plus-wrap')) closeMenu(); });
+  $('mFile').onclick = () => { closeMenu(); $('fileInput').click(); };
+  $('fileInput').onchange = (e) => { addFiles(e.target.files); e.target.value = ''; };
+  function readFile(f) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result)); r.onerror = () => reject(new Error('讀不到檔案：' + f.name));
+      r.readAsDataURL(f);
+    });
+  }
+  async function addFiles(list) {
+    const arr = Array.from(list || []);
+    for (const f of arr) {
+      if (pending.length >= MAX_FILES) { alert('一次最多附 ' + MAX_FILES + ' 個檔案'); break; }
+      if (f.size > MAX_FILE) { alert('「' + f.name + '」超過 15 MB，請先縮小'); continue; }
+      if (!f.size) continue;
+      try {
+        const url = await readFile(f);
+        const image = /^image\/(png|jpeg|gif|webp|bmp)$/.test(f.type);
+        let name = f.name || '';
+        if (!name || name === 'image.png') name = '貼上的圖片_' + new Date().toTimeString().slice(0, 8).replace(/:/g, '') + '.' + ((f.type.split('/')[1] || 'png').replace('jpeg', 'jpg'));
+        pending.push({ name, type: f.type, image, src: image ? url : null, data: url.slice(url.indexOf(',') + 1) });
+      } catch (e) { alert(e.message); }
+    }
+    renderAttach(); updateSend(); input.focus();
+  }
+  function renderAttach() {
+    const bar = $('attachBar'); bar.innerHTML = '';
+    dirs.forEach((d, i) => {
+      const c = document.createElement('span'); c.className = 'chip dir'; c.title = '這個對話的 AI 可以使用這個資料夾';
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = '📁 ' + d; c.appendChild(n);
+      const x = document.createElement('button'); x.textContent = '✕'; x.title = '不再允許這個資料夾';
+      x.onclick = async () => { dirs.splice(i, 1); renderAttach(); await saveDirs(); };
+      c.appendChild(x); bar.appendChild(c);
+    });
+    pending.forEach((f, i) => {
+      const c = document.createElement('span'); c.className = 'chip'; c.title = f.name;
+      if (f.image) { const img = document.createElement('img'); img.src = f.src; img.alt = ''; c.appendChild(img); }
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = (f.image ? '' : '📎 ') + f.name; c.appendChild(n);
+      const x = document.createElement('button'); x.textContent = '✕'; x.title = '移除';
+      x.onclick = () => { pending.splice(i, 1); renderAttach(); updateSend(); };
+      c.appendChild(x); bar.appendChild(c);
+    });
+  }
+  // 已存在的對話：資料夾變更馬上存到伺服器；還沒送出的新對話，送出時一起帶
+  async function saveDirs() {
+    if (!current || !current.id) return;
+    try { const r = await api('/api/conversations/' + current.id + '/dirs', { method: 'POST', body: JSON.stringify({ dirs }) }); current.dirs = (await r.json()).dirs; }
+    catch (e) { alert(e.message); }
+  }
+  // 貼上圖片、拖曳檔案到輸入框
+  input.addEventListener('paste', (e) => {
+    const fs_ = Array.from((e.clipboardData && e.clipboardData.files) || []);
+    if (fs_.length) { e.preventDefault(); addFiles(fs_); }
+  });
+  const composer = document.querySelector('.composer');
+  let dragDepth = 0;
+  const isFileDrag = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+  composer.addEventListener('dragenter', (e) => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth++; composer.classList.add('dragover'); });
+  composer.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+  composer.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; composer.classList.remove('dragover'); } });
+  composer.addEventListener('drop', (e) => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth = 0; composer.classList.remove('dragover'); addFiles(e.dataTransfer.files); });
+  // 檔案拖到畫面其他地方時，不要讓瀏覽器直接開啟
+  window.addEventListener('dragover', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+  window.addEventListener('drop', (e) => { if (isFileDrag(e)) e.preventDefault(); });
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'u' || e.key === 'U')) { e.preventDefault(); $('fileInput').click(); }
+    if (e.key === 'Escape') { closeMenu(); $('dirMask').classList.remove('show'); $('imgView').classList.remove('show'); }
+  });
+  $('imgView').onclick = () => $('imgView').classList.remove('show');
+
+  // 允許資料夾
+  $('mDir').onclick = () => { closeMenu(); $('dirErr').textContent = ''; $('dirInput').value = ''; $('dirMask').classList.add('show'); $('dirInput').focus(); };
+  $('dirClose').onclick = () => $('dirMask').classList.remove('show');
+  $('dirMask').addEventListener('click', (e) => { if (e.target === $('dirMask')) $('dirMask').classList.remove('show'); });
+  $('dirBrowse').onclick = async () => {
+    const b = $('dirBrowse'); b.disabled = true; b.textContent = '請在跳出的視窗選擇…'; $('dirErr').textContent = '';
+    try { const r = await (await api('/api/pick-folder', { method: 'POST' })).json(); if (r.error) $('dirErr').textContent = r.error; else if (r.path) $('dirInput').value = r.path; }
+    catch (e) { $('dirErr').textContent = e.message; }
+    b.disabled = false; b.textContent = '瀏覽…';
+  };
+  async function addDir() {
+    const v = $('dirInput').value.trim().replace(/^"(.*)"$/, '$1');
+    if (!v) return;
+    $('dirErr').textContent = '';
+    try {
+      const r = await (await api('/api/check-dirs', { method: 'POST', body: JSON.stringify({ account: accountId, dirs: dirs.concat(v) }) })).json();
+      dirs = r.dirs; renderAttach(); await saveDirs();
+      $('dirMask').classList.remove('show'); input.focus();
+    } catch (e) { $('dirErr').textContent = e.message; }
+  }
+  $('dirAdd').onclick = addDir;
+  $('dirInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addDir(); } });
 
   // ---------- MCP 連線狀態 ----------
   const MCP_GROUPS = [['ok', '已連線'], ['auth', '需要登入授權'], ['fail', '連線失敗'], ['other', '其他']];
